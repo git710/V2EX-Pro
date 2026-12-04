@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         V2EX Pro - H5
 // @namespace    https://github.com/git710/V2EX-Pro
-// @version      1.0.6
-// @description  V2EX 网页增强脚本（移动端 H5）：四套主题、回复定位与预览、楼层直达、用户标签、高赞回复、楼中楼优化、表情回复、整页 Base64 解析、节点导航自定义、WebDAV 配置同步、自动签到。须与「V2EX Pro - H5 style」样式脚本一同启用。
-// @description:zh-CN  V2EX 网页增强脚本（移动端 H5）：四套主题、回复定位与预览、楼层直达、用户标签、高赞回复、楼中楼优化、表情回复、整页 Base64 解析、节点导航自定义、WebDAV 配置同步、自动签到。须与「V2EX Pro - H5 style」样式脚本一同启用。
+// @version      1.0.7
+// @description  V2EX 网页增强脚本（移动端 H5）：四套主题、回复定位与预览、楼层直达、用户标签、高赞回复、表情回复、整页 Base64 解析、节点导航自定义、WebDAV 配置同步、自动签到。须与「V2EX Pro - H5 style」样式脚本一同启用。
+// @description:zh-CN  V2EX 网页增强脚本（移动端 H5）：四套主题、回复定位与预览、楼层直达、用户标签、高赞回复、表情回复、整页 Base64 解析、节点导航自定义、WebDAV 配置同步、自动签到。须与「V2EX Pro - H5 style」样式脚本一同启用。
 // @author       git710
 // @license      GPL-3.0
 // @homepageURL  https://github.com/git710/V2EX-Pro
@@ -1631,10 +1631,11 @@ var init_globals = __esm({
     $replyForm = $replyBox.find('form[action^="/t"]');
     $replyTextArea = $("#reply_content");
     replyTextArea = document.querySelector("#reply_content");
-    // 桌面模板的用户入口在 #Top，移动模板则收进 #site-header-menu
-    loginName =
-      $('#Top .tools > a[href^="/member"]').first().text().trim() ||
-      $('#site-header-menu a[href^="/member/"]').first().text().trim();
+    // 桌面模板的用户入口在 #Top，移动模板收进 #site-header-menu。
+    // 注意：手机模板里那个链接的文字是「个人主页」，不是用户名，不能直接当登录名；
+    // 用户名在 #menu-entry 头像的 alt 上。这里只取桌面模板的可信值，
+    // 取不到就留空，交给 getLoginName() 按需再取（它会正确读 alt）。
+    loginName = $('#Top .tools > a[href^="/member"]').first().text().trim() || "";
     topicOwnerName = $topicHeader.find('> small > a[href^="/member"]').text();
     pathTopicId = window.location.pathname.match(/\/t\/(\d+)/)?.at(1);
   },
@@ -3420,22 +3421,16 @@ function updateMemberTag() {
     const data = commentDataList.find((item) => item.id === cellDom.id);
     const memberName =
       data?.memberName ||
-      $cell
-        .find("> table > tbody > tr > td:nth-child(3) > strong > a")
-        .first()
-        .text()
-        .trim();
+      getReplyMemberName($cell);
     if (!memberName) return;
     const $strong = $cell
-      .find("> table > tbody > tr > td:nth-child(3) > strong")
+      .find("> table > tbody > tr > td:nth-child(3) strong")
       .first();
     const tags = getMemberTags(memberName);
     if (tags.length > 0 && $strong.length > 0) {
       $strong.append(createMemberTagChip(memberName, tags));
     }
-    const $controls = $cell.find(
-      "> table > tbody > tr > td:last-of-type > .fr > .v2p-controls",
-    );
+    const $controls = getReplyActionBar($cell).find("> .v2p-controls");
     if ($controls.length > 0) {
       $controls.prepend(
         $(
@@ -3653,6 +3648,75 @@ function getReplyTimeSpan($scope) {
   // 排除赞数节点，剩下的第一个 span.small 就是移动版的日期
   return $scope.find("span.small").not(getLikeSpan($scope)).first();
 }
+// 2026-12 站方改版后，回复头部被包进 div.flex-one-row，
+// 用户名 <strong> 不再是 td 的直接子元素，旧写法 `> strong > a` 会整排取空。
+// 统一改成「td 内第一个 /member/ 链接」（回复正文里的 @ 提及在它后面，取 first 即作者），
+// 新旧两种结构下都成立；取不到时再回退到头像 alt。
+function getReplyMemberAnchor($scope) {
+  const $link = $scope.find('a[href^="/member/"]').first();
+  if ($link.length > 0) return $link;
+  return $scope.find("> strong > a").first();
+}
+function getReplyMemberName($scope) {
+  const name = getReplyMemberAnchor($scope).text().trim();
+  if (name) return name;
+  return String($scope.find(".avatar").prop("alt") || "").trim();
+}
+// 操作区（感谢 / 回复 / 楼层号）在新版里换了容器：
+// 旧结构是 td:last-of-type > .fr，2026-12 改版后 .fr 整个消失，
+// 改成内层 div.flex-one-row，里面放 .thank_area、replyOne 链接与 span.no。
+// 以「楼层号 .no 的父节点」为锚点，新旧结构都能拿到同一个工具栏容器。
+function getReplyActionBar($cellDom) {
+  const $legacy = $cellDom.find(
+    "> table > tbody > tr > td:last-of-type > .fr",
+  );
+  if ($legacy.length > 0) return $legacy.first();
+  const $no = $cellDom
+    .find("> table > tbody > tr > td:nth-child(3) span.no")
+    .first();
+  if ($no.length > 0) {
+    const $bar = $no.parent();
+    if ($bar.length > 0) return $bar.first();
+  }
+  return $();
+}
+// 顶栏由站方异步渲染，初始化时可能还取不到登录名；
+// 这里每次按需重取并在命中后缓存，避免 init_globals 取空后永久为空。
+function getLoginName() {
+  // 菜单文案不是用户名，若曾把「个人主页」缓存进 loginName，这里要让它失效重取
+  if (loginName && loginName !== "\u4E2A\u4EBA\u4E3B\u9875") return loginName;
+  // 手机模板里「/member/」链接的文字是「个人主页」，不是用户名（2026-12 实测），
+  // 所以文本不可直接当登录名用。可靠来源按优先级：
+  // 1) #menu-entry 头像的 alt（手机模板登录后按钮内就是自己的头像，alt=用户名）
+  // 2) 桌面模板 #Top .tools 里链接的文字
+  // 3) 链接内 img 的 alt
+  const pick = (sel) => {
+    const $link = $(sel).first();
+    if ($link.length === 0) return "";
+    const alt = String($link.find("img").prop("alt") || "").trim();
+    const text = String($link.text() || "").trim();
+    return alt || text;
+  };
+  const candidates = [
+    () => {
+      const alt = String($("#menu-entry img.avatar").prop("alt") || "").trim();
+      return alt;
+    },
+    () => pick('#Top .tools a[href^="/member/"]'),
+    () => pick('#menu-body a[href^="/member/"]'),
+    () => pick('#site-header-menu a[href^="/member/"]'),
+    () => pick('header#site-header a[href^="/member/"]'),
+  ];
+  for (const get of candidates) {
+    const name = String(get() || "").trim();
+    // 「个人主页」之类的菜单文案不是用户名，跳过
+    if (name && name !== "\u4E2A\u4EBA\u4E3B\u9875") {
+      loginName = name;
+      return loginName;
+    }
+  }
+  return loginName;
+}
 function getCommentDataList({
   options,
   $commentTableRows: $commentTableRows2,
@@ -3663,15 +3727,13 @@ function getCommentDataList({
       const id = $commentCells2[idx].id;
       const $tr = $(tr);
       const $td = $tr.find("> td:nth-child(3)");
-      const thanked = $tr
-        .find("> td:last-of-type > .fr")
-        .find("> .thank_area")
-        .hasClass("thanked");
-      const $member = $td.find("> strong > a");
-      const memberName = $member.text();
+      // 感谢态直接找 .thank_area，不依赖它曾经挂在 .fr 下（2026-12 改版后 .fr 已消失）
+      const thanked = $tr.find(".thank_area").first().hasClass("thanked");
+      const $member = getReplyMemberAnchor($td);
+      const memberName = getReplyMemberName($td);
       const memberLink = $member.prop("href");
       const memberAvatar = $tr.find(".avatar").prop("src");
-      const $content = $td.find("> .reply_content");
+      const $content = $td.find(".reply_content").first();
       const content = $content.text();
       const hasImage = $content.find("img").length > 0;
       const likes = Number(getLikeSpan($td).text().trim()) || 0;
@@ -3714,9 +3776,8 @@ function getCommentDataList({
       );
       let contentHtml = void 0;
       if (refMemberNames) {
-        const canHideRefName =
-          options.nestedReply.display === "indent" &&
-          !!options.replyContent.hideRefName;
+        // 「隐藏 @ 用户名」与楼中楼布局无关，站方接管层级后仍然有效
+        const canHideRefName = !!options.replyContent.hideRefName;
         if (canHideRefName) {
           if (refMemberNames.length === 1) {
             contentHtml = $content.html();
@@ -3747,69 +3808,34 @@ function getCommentDataList({
     })
     .get();
 }
+// ===== 楼中楼：已交给站方 =====
+// 站方自 2026-11 起 H5 端原生支持楼中楼：楼层是 .reply-threads-d 的直接子元素，
+// 层级由 data-depth / --depth 表示，缩进与连线（.reply-tree-line / .reply-tree-join /
+// .reply-lines SVG）由站方用一套几何变量自行绘制，并带折叠按钮。
+// 脚本早期那套「按 @ 引用把楼层 append 进父楼」的做法与之冲突：
+// 会把已扁平化的节点重新嵌套，导致 data-depth 与真实 DOM 不一致、
+// 连线绝对定位失去参照，表现为竖线错乱、拐角对不上。
+//
+// 因此 H5 端不再自行构建楼中楼，只保留与层级无关的「长回复折叠」。
+// 原实现保留在下方注释里，后续若站方回退或需要 PC 端复用可参考。
+//
+// function hasNativeReplyTree($cells) {
+//   if ($cells && $cells.length && $cells.filter("[data-depth]").length > 0) {
+//     return true;
+//   }
+//   return $(".reply-threads-d, .reply-lines, .reply-tree-line").length > 0;
+// }
+// function handleNestedComment({ options, $commentCells, commentDataList }) { ... }
 function handleNestedComment({
   options,
   $commentCells: $commentCells2,
-  commentDataList: commentDataList2,
 }) {
-  const display = options.nestedReply.display;
-  $commentCells2.each((i, cellDom) => {
-    const $cellDom = $(cellDom);
-    // 长回复折叠与楼中楼展示方式相互独立
-    if (options.replyContent.autoFold) {
-      processReplyContent($cellDom);
-    }
-    if (display === "off") {
-      return;
-    }
-    const dataFromIndex = commentDataList2.at(i);
-    const currentComment =
-      dataFromIndex?.id === cellDom.id
-        ? dataFromIndex
-        : commentDataList2.find((data) => data.id === cellDom.id);
-    if (currentComment) {
-      const { refMemberNames, refFloors } = currentComment;
-      if (!refMemberNames || refMemberNames.length === 0) {
-        return;
-      }
-      const moreThanOneRefMember = refMemberNames.length > 1;
-      if (
-        options.nestedReply.multipleInsideOne === "off" &&
-        refMemberNames.length > 1
-      ) {
-        return;
-      }
-      for (const refName of moreThanOneRefMember
-        ? refMemberNames.toReversed()
-        : refMemberNames) {
-        for (let j = i - 1; j >= 0; j--) {
-          const { memberName: compareName, floor: eachFloor } =
-            commentDataList2.at(j) || {};
-          if (compareName === refName) {
-            let refCommentIdx = j;
-            const firstRefFloor = moreThanOneRefMember
-              ? refFloors?.toReversed().at(0)
-              : refFloors?.at(0);
-            if (firstRefFloor && firstRefFloor !== eachFloor) {
-              const targetIdx = commentDataList2
-                .slice(0, j)
-                .findIndex(
-                  (data) =>
-                    data.floor === firstRefFloor && data.memberName === refName,
-                );
-              if (targetIdx >= 0) {
-                refCommentIdx = targetIdx;
-              }
-            }
-            if (display === "indent") {
-              cellDom.classList.add("v2p-indent");
-            }
-            $commentCells2.eq(refCommentIdx).append(cellDom);
-            return;
-          }
-        }
-      }
-    }
+  // 站方已接管楼中楼，这里只做长回复折叠（与层级无关）
+  if (!options.replyContent.autoFold) {
+    return;
+  }
+  $commentCells2.each((_, cellDom) => {
+    processReplyContent($(cellDom));
   });
 }
 
@@ -3839,7 +3865,7 @@ function getReplyCellMeta(cell) {
   return {
     floor: Number($td.find("span.no").first().text()) || 0,
     likes: Number(getLikeSpan($td).text().trim()) || 0,
-    memberName: $td.find("> strong > a").first().text().trim(),
+    memberName: getReplyMemberName($td),
     isOp: $cell.find(".badge.op").length > 0,
   };
 }
@@ -3856,6 +3882,8 @@ function placeReplyCells(cells) {
   }
 }
 
+// 注：v2p-indent 是脚本旧楼中楼留下的缩进类，现在站方接管层级后不会再有元素带它；
+// 这里保留读出/写回是为了兼容用户浏览器里可能残留的旧快照，不影响新页面。
 function flattenReplyCells() {
   if (!replyViewState) return;
   replyViewState.flatCells.forEach((cell) =>
@@ -6748,9 +6776,8 @@ async function handleTopReplies({ options, commentDataList }) {
   loadIcons();
 }
 function processActions($cellDom, data) {
-  const $actions = $cellDom.find(
-    "> table > tbody > tr > td:last-of-type > .fr",
-  );
+  const $actions = getReplyActionBar($cellDom);
+  if ($actions.length === 0) return;
   const $controls = $('<span class="v2p-controls">');
   const $thankIcon = $(
     `<span
@@ -6776,16 +6803,21 @@ function processActions($cellDom, data) {
     $thankIcon.addClass("v2p-hover-btn").replaceAll($thank);
     $controls.append($hide).append($thankIcon);
   }
-  const $reply = $actions.find("a:last-of-type");
+  // 新版操作栏里 .thank_area 内的链接也在容器内，`a:last-of-type` 会误命中感谢链接；
+  // 优先按 replyOne 定位，回退才是原来的 last-of-type。
+  const $reply = $actions.find('a[onclick^="replyOne"]').last();
+  const $replyTarget = $reply.length > 0
+    ? $reply
+    : $actions.find("a:last-of-type").not(thankArea.find("a"));
   // 删除原来的图标 / 文本
-  $reply.empty();
+  $replyTarget.empty();
   // 插入统一风格的按钮
-  $reply.append(
+  $replyTarget.append(
     `<span class="v2p-control v2p-hover-btn v2p-control-reply">
       <i data-lucide="message-square"></i>
    </span>`,
   );
-  $controls.append($reply);
+  $controls.append($replyTarget);
 
   thankArea.remove();
   const floorNum = $actions.find(".no").clone();
@@ -6836,9 +6868,8 @@ async function handleComments() {
       getReplyTimeSpan($(cell)).addClass("v2p-auto-hide");
     });
   }
-  const canHideRefName =
-    options.nestedReply.display === "indent" &&
-    !!options.replyContent.hideRefName;
+  // 「隐藏 @ 用户名」与楼中楼布局无关，站方接管层级后仍然有效
+  const canHideRefName = !!options.replyContent.hideRefName;
   commentDataList = getCommentDataList({
     options,
     $commentTableRows,
@@ -6860,7 +6891,10 @@ async function handleComments() {
         commentData: currentComment,
         openInNewTab: options.openInNewTab,
       });
-      if (memberName === loginName && !options.hideAccount) {
+      // ★ 必须两边都非空才比较：站方异步渲染顶栏 / 选择器失效时
+      // memberName 与 loginName 会同时是空串，"空 === 空" 会让每层楼都贴上 YOU。
+      const selfName = getLoginName();
+      if (selfName && memberName && memberName === selfName && !options.hideAccount) {
         $cellDom
           .find(".badges")
           .append(
@@ -6891,6 +6925,7 @@ async function handleComments() {
     updateMemberTag();
   }
   setupReplyView();
+  // commentDataList 现在函数内部不再使用（楼中楼交给站方），传着只为将来恢复时省改调用点
   handleNestedComment({ options, $commentCells, commentDataList });
   captureReplyViewDefaultLayout();
   // 高赞回复要抓取其它分页，放后台进行，避免阻塞本页定位与交互
@@ -7223,7 +7258,28 @@ function handleReply() {
       }
     },
   });
-  {
+  // 站方改版后回复框已自带「写 / 预览」切换，再插入脚本自己的一套会显示成两排
+  // （2026-12 实测：原生是 #reply-tab-write / #reply-tab-preview 两个 button，
+  //  而脚本的 replaceWith 选择器匹配不到它们 → 原生和脚本两套并存）。
+  // 命中原生就直接沿用原生，不再注入脚本标签栏。
+  const hasNativeTabs = (() => {
+    const $scope = $replyBox.length ? $replyBox : $("#reply-box");
+    if (!$scope.length) return false;
+    // 优先认站方固定的 id，最稳；再退回「预览」文案判定（兼容其它模板）
+    if (
+      $scope.find("#reply-tab-write, #reply-tab-preview").length >= 2 ||
+      $("#reply-tab-write, #reply-tab-preview").length >= 2
+    ) {
+      return true;
+    }
+    return (
+      $scope
+        .find("a, span, div, button")
+        .not(".v2p-reply-tabs, .v2p-reply-tabs *")
+        .filter((_, el) => $(el).text().trim() === "\u9884\u89C8").length > 0
+    );
+  })();
+  if (!hasNativeTabs) {
     const $replyTabs = $('<div class="v2p-reply-tabs">');
     const $replyTabEdit = $(
       '<div class="v2p-reply-tab active">\u7F16\u8F91</div>',
@@ -7379,20 +7435,22 @@ const OPTION_SETTING_GROUPS = [
       },
     ],
   },
-  {
-    title: "楼中楼",
-    items: [
-      {
-        path: "nestedReply.display",
-        label: "回复展示方式",
-        type: "select",
-        options: [
-          ["indent", "缩进"],
-          ["off", "平铺"],
-        ],
-      },
-    ],
-  },
+  // 站方 2026-11 起 H5 端已自带楼中楼（data-depth 层级 + 连线绘制），
+  // 脚本这套「缩进/平铺」开关已无意义，暂时停用。代码保留，后续如需恢复可解注释。
+  // {
+  //   title: "楼中楼",
+  //   items: [
+  //     {
+  //       path: "nestedReply.display",
+  //       label: "回复展示方式",
+  //       type: "select",
+  //       options: [
+  //         ["indent", "缩进"],
+  //         ["off", "平铺"],
+  //       ],
+  //     },
+  //   ],
+  // },
 ];
 const OPTION_SETTING_ITEMS = OPTION_SETTING_GROUPS.flatMap(
   (group) => group.items,
@@ -7874,9 +7932,8 @@ function handleTools() {
       });
     });
 
-    const canHideRefName =
-      options.nestedReply.display === "indent" &&
-      !!options.replyContent.hideRefName;
+    // 「隐藏 @ 用户名」与楼中楼布局无关，站方接管层级后仍然有效
+    const canHideRefName = !!options.replyContent.hideRefName;
     if (canHideRefName) {
       let isHidden = options.replyContent.hideRefName;
       const $toolToggleDisplay = $(
@@ -7947,8 +8004,10 @@ var init_topic = __esm({
       if (options.openInNewTab) {
         $topicHeader.find('a[href^="/member/"]').prop("target", "_blank");
         $commentTableRows
-          .find("> td:nth-child(3) > strong > a")
-          .prop("target", "_blank");
+          .find("> td:nth-child(3)")
+          .each((_, td) => {
+            getReplyMemberAnchor($(td)).prop("target", "_blank");
+          });
       }
       handleTools();
       {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         V2EX Pro - H5 style
 // @namespace    https://github.com/git710/V2EX-Pro
-// @version      1.0.6
+// @version      1.0.7
 // @description  V2EX Pro 移动端样式脚本：设计 Token、四主题（浅色/晨光/水色/深色）、防闪烁注入与响应式布局。须与「V2EX Pro - H5」主脚本一同启用。
 // @description:zh-CN  V2EX Pro 移动端样式脚本：设计 Token、四主题（浅色/晨光/水色/深色）、防闪烁注入与响应式布局。须与「V2EX Pro - H5」主脚本一同启用。
 // @author       git710
@@ -2059,10 +2059,12 @@ html.v2p-topnav-pending #Top .tools {
     padding-bottom: 10px;
     line-height: 1.5;
 }
-#Main .cell[id^="r"] > table:first-of-type td:first-of-type {
+/* 新结构里头像尺寸由 --tree-size 驱动（随层级从 --tree-root 收到 --tree-avatar），
+   这里用 :not([data-depth]) 排除新结构，否则固定 40px 会让连线端点与头像边缘错位。 */
+#Main .cell[id^="r"]:not([data-depth]) > table:first-of-type td:first-of-type {
     width: 40px;
 }
-#Main .cell[id^="r"] > table:first-of-type td:first-of-type .avatar {
+#Main .cell[id^="r"]:not([data-depth]) > table:first-of-type td:first-of-type .avatar {
     display: inline-block;
     aspect-ratio: 1;
     width: 40px !important;
@@ -2070,7 +2072,11 @@ html.v2p-topnav-pending #Top .tools {
     background-color: var(--v2p-color-bg-avatar);
     margin-top:5px;
 }
-#Main .cell[id^="r"] > table ~ .cell[id^="r"] {
+/* 旧结构专用（cell 内嵌套 cell）。
+   2026-12 改版后楼层改为扁平结构 + data-depth 定层级、SVG/CSS 变量画连线，
+   这套 padding/margin/border-left 若命中新结构会把连线几何算错，
+   所以用 :not([data-depth]) 限定为「非新结构」时才应用。 */
+#Main .cell[id^="r"]:not([data-depth]) > table ~ .cell[id^="r"]:not([data-depth]) {
     --bg-reply: var(--v2p-color-bg-reply);
     position: relative;
     z-index: var(--zidx-expand-btn);
@@ -2080,27 +2086,28 @@ html.v2p-topnav-pending #Top .tools {
     border-radius: 10px;
     margin:10px 0 0 30px;
 }
-#Main .cell[id^="r"] > table ~ .cell[id^="r"] .cell[id^="r"] {
+#Main .cell[id^="r"]:not([data-depth]) > table ~ .cell[id^="r"] .cell[id^="r"] {
     padding: 0;
     box-shadow: none;
 }
-#Main .cell[id^="r"] > table ~ .cell[id^="r"] .cell[id^="r"].v2p-indent {
+#Main .cell[id^="r"]:not([data-depth]) > table ~ .cell[id^="r"] .cell[id^="r"].v2p-indent {
 
     border-left: 2px solid var(--v2p-color-border-darker);
     padding:10px 10px 2px 10px;
 }
-#Main .cell[id^="r"] > table ~ .cell[id^="r"] tr td:first-of-type {
+#Main .cell[id^="r"]:not([data-depth]) > table ~ .cell[id^="r"] tr td:first-of-type {
     width: 25px;
 }
-#Main .cell[id^="r"] > table ~ .cell[id^="r"] tr td:first-of-type .avatar {
+/* 同上：新结构下头像尺寸必须交给 --tree-size 控制，否则连线端点会偏 */
+#Main .cell[id^="r"]:not([data-depth]) > table ~ .cell[id^="r"] tr td:first-of-type .avatar {
     width: 25px !important;
     height: 25px !important;
     border-radius: 4px;
 }
-#Main .cell[id^="r"] > table ~ .cell[id^="r"] tr td:nth-child(3) strong a {
+#Main .cell[id^="r"]:not([data-depth]) > table ~ .cell[id^="r"] tr td:nth-child(3) strong a {
     font-size: 13px;
 }
-#Main .cell[id^="r"] > table ~ .cell[id^="r"] .reply_content {
+#Main .cell[id^="r"]:not([data-depth]) > table ~ .cell[id^="r"] .reply_content {
     padding-right: 5px;
 }
 #Main .cell[id^="r"] > table td:nth-of-type(2) {
@@ -2124,16 +2131,24 @@ html.v2p-topnav-pending #Top .tools {
 #Main .cell[id^="r"] > table td:last-of-type .fr + .sep3 {
     height: 0;
 }
-#Main .cell[id^="r"]:last-of-type {
+/* 仅旧结构需要清最后一楼的边框；新结构的分隔线由站方
+   （.reply-threads-d>.cell[data-depth]+.cell[data-depth] 的 border-top）控制，
+   这里若一并清掉会破坏站方层级分隔。 */
+#Main .cell[id^="r"]:not([data-depth]):last-of-type {
     border: none;
 }
 #Main .cell[id^="r"] .no {
     user-select: none;
+    font-size: 12px;
+    color: var(--v2p-color-cell-num);
+}
+/* 旧结构（楼层号单独占据 .fr 右侧）才需要位移与内边距；
+   新结构里 .no 与「感谢 / 回复」同一行（div.flex-one-row），
+   这些位移会把整行撑歪，所以只对旧结构生效。 */
+#Main .cell[id^="r"]:not([data-depth]) .no {
     position: relative;
     top: -4px;
     padding: 5px 10px;
-    font-size: 12px;
-    color: var(--v2p-color-cell-num);
     background-color: rgba(0, 0, 0, 0);
     border-radius: 5px;
 }
@@ -2566,52 +2581,22 @@ html.v2p-theme-dark-default #search-container::before,
    移动端楼中楼 (Nested Replies) 专属优化
    ========================================================================== */
 
-/* 1. 针对移动端，大幅减小嵌套回复的左缩进，改用“左侧边框”来体现层级 */
-.v2p-mobile #Main .cell[id^="r"] > table ~ .cell[id^="r"] {
-    margin: 6px 0 6px 8px !important; /* 左缩进仅保留 8px */
-    padding: 8px 6px !important;      /* 减小内边距 */
-    border: none !important;
-    border-left: 2px solid var(--v2p-color-divider) !important; /* 使用实线边框表示层级 */
-    border-radius: 0 4px 4px 0 !important; /* 仅右侧圆角 */
-    background-color: var(--v2p-color-bg-subtle) !important; /* 稍微深一点的背景 */
-}
+/* ★ 楼中楼样式全部交给站方（2026-11 起 H5 原生支持）。
+   站方结构：楼层是 .reply-threads-d 的直接子元素，层级由 data-depth / --depth 表示，
+   缩进与连线（.reply-tree-line / .reply-tree-join / .reply-lines）由站方用几何变量
+   （--tree-pad / --tree-root / --tree-avatar / --tree-reach...）自行计算绘制。
+   任何对 cell padding/margin/头像尺寸的覆盖都会打断这套计算，因此这里不再介入。
+   以下旧规则已停用，保留仅为将来站方回退时参考。
 
-/* 2. 处理多层嵌套时的背景叠加问题，避免太深 */
-.v2p-mobile #Main .cell[id^="r"] > table ~ .cell[id^="r"] .cell[id^="r"] {
-    background-color: var(--v2p-color-bg-content) !important; /* 第三层变回亮色/暗色背景，形成交替感 */
-    margin-left: 6px !important;
-    border-left: 2px solid var(--v2p-color-accent-400) !important; /* 第三层换个边框色（可选） */
-}
+.v2p-mobile .reply-threads-d { --tree-pad: 6px; ... }
+.v2p-mobile .reply-threads-d > .cell[data-depth] > table td:first-child > img.avatar { ... }
+*/
 
-/* 3. 移动端嵌套回复中，头像和用户名的布局微调 */
-.v2p-mobile #Main .cell[id^="r"] > table ~ .cell[id^="r"] table tr td:nth-child(1) {
-    width: 28px !important; /* 稍微限制头像列宽 */
-}
-
-.v2p-mobile #Main .cell[id^="r"] > table ~ .cell[id^="r"] .avatar {
-    width: 20px !important; /* 嵌套回复头像缩小，节省空间 */
-    height: 20px !important;
-}
-
-/* 4. 隐藏嵌套回复中一些不必要的元素以节省空间 */
-.v2p-mobile #Main .cell[id^="r"] > table ~ .cell[id^="r"] .ago {
-    font-size: 10px !important; /* 时间字体变小 */
-}
-.v2p-mobile #Main .cell[id^="r"] > table ~ .cell[id^="r"] .no {
-    display: none !important; /* 移动端嵌套内隐藏楼层号，避免干扰 */
-}
-
-/* 5. 修复移动端回复内容的行高和字体 */
+/* 回复正文：与层级无关的排版修正，保留 */
 .v2p-mobile .reply_content {
     font-size: 15px !important;
     line-height: 1.5 !important;
     overflow-wrap: break-word; /* 强行换行，防止长链接撑破布局 */
-}
-
-/* 6. 确保父级 Cell 在移动端不会因为 Padding 导致宽度不够 */
-.v2p-mobile #Main .cell[id^="r"] {
-    padding-right: 5px !important;
-    padding-left: 5px !important;
 }
 
 @supports not selector(:has(*)) {
@@ -4860,10 +4845,15 @@ html.v2p-theme-dark-default #node_sidebar a,
 .v2p-mobile #site-header {
     background-color:transparent !important;
     border-bottom:none !important;
-    height: 50px;
-    padding:10px;
+    /* 原为 height:50px + padding:10px（未设 box-sizing 时内容区只剩 30px，
+       装不下 32px 的头像，顶栏元素会被裁）。改为最小高度 + 居中对齐，内容自适应。 */
+    min-height: 50px;
+    height: auto;
+    padding: 6px 10px;
+    box-sizing: border-box;
     margin:auto;
     max-width:1000px;
+    align-items: center;
     }
 .v2p-mobile .box {
     border-radius: 0 !important;
@@ -4903,6 +4893,9 @@ color: var(--box-foreground-color);
 width:50%;
 align:center;
 }
+/* 移动端通用头像尺寸。楼中楼层级的头像必须排除在外：
+   站方用 --tree-size 决定其大小（并据此定位连线端点），
+   这里若统一压成 30px，层级头像会偏大且连线对不上。 */
 .v2p-mobile .avatar {
     width: 30px !important;
     max-height: 30px !important;
@@ -4911,8 +4904,41 @@ align:center;
     overflow: hidden;
     margin:0;
 }
+.v2p-mobile .reply-threads-d > .cell[data-depth] > table td:first-child > img.avatar {
+    width: var(--tree-size, var(--tree-avatar)) !important;
+    height: var(--tree-size, var(--tree-avatar)) !important;
+    max-height: none !important;
+    margin: 0 !important;
+}
+/* 顶栏头像（#menu-entry 内）单独处理：
+   这条规则原本会被上面的 30px 尺寸影响，但按钮左右内边距各 10px，
+   52px 的按钮里只剩 32px 可用，头像被挤得只剩半个圆。
+   这里显式给足尺寸与内边距，并保证完整圆形不被裁切。 */
+.v2p-mobile #site-header-menu #menu-entry {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    padding: 0 !important;
+    width: 34px !important;
+    height: 34px !important;
+    overflow: visible !important;
+    border-radius: 50% !important;
+}
+.v2p-mobile #site-header-menu #menu-entry img.avatar {
+    width: 32px !important;
+    height: 32px !important;
+    max-height: 32px !important;
+    border-radius: 50% !important;
+    object-fit: cover !important;
+    margin: 0 !important;
+    display: block !important;
+}
+/* 同上：层级内头像不加额外上边距，否则与连线中心错开 */
 .v2p-mobile .cell .avatar {
     margin-top:5px;
+}
+.v2p-mobile .reply-threads-d > .cell[data-depth] > table td:first-child > img.avatar {
+    margin-top: 0 !important;
 }
 .v2p-mobile a.node {
     font-size:11px !important;

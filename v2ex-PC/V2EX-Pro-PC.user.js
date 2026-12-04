@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         V2EX Pro - PC
 // @namespace    https://github.com/git710/V2EX-Pro
-// @version      1.0.6
-// @description  V2EX 网页增强脚本（PC 端）：楼中楼与嵌套回复、弹框查看主题、回复定位与上下文、高赞回复、用户标签、成员悬浮卡、表情回复、Base64 工具箱、顶部导航自定义、自动签到、钉钉通知。须与「V2EX Pro - PC style」样式脚本一同启用。
-// @description:zh-CN  V2EX 网页增强脚本（PC 端）：楼中楼与嵌套回复、弹框查看主题、回复定位与上下文、高赞回复、用户标签、成员悬浮卡、表情回复、Base64 工具箱、顶部导航自定义、自动签到、钉钉通知。须与「V2EX Pro - PC style」样式脚本一同启用。
+// @version      1.0.7
+// @description  V2EX 网页增强脚本（PC 端）：弹框查看主题、回复定位与上下文、高赞回复、用户标签、成员悬浮卡、表情回复、Base64 工具箱、顶部导航自定义、自动签到、钉钉通知。须与「V2EX Pro - PC style」样式脚本一同启用。
+// @description:zh-CN  V2EX 网页增强脚本（PC 端）：弹框查看主题、回复定位与上下文、高赞回复、用户标签、成员悬浮卡、表情回复、Base64 工具箱、顶部导航自定义、自动签到、钉钉通知。须与「V2EX Pro - PC style」样式脚本一同启用。
 // @author       git710
 // @license      GPL-3.0
 // @homepageURL  https://github.com/git710/V2EX-Pro
@@ -23,6 +23,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @connect      oapi.dingtalk.com
+// @connect      self
 // @updateURL    https://raw.githubusercontent.com/git710/V2EX-Pro/main/v2ex-PC/V2EX-Pro-PC.user.js
 // @downloadURL  https://raw.githubusercontent.com/git710/V2EX-Pro/main/v2ex-PC/V2EX-Pro-PC.user.js
 // ==/UserScript==
@@ -529,12 +530,14 @@
       });
       post.topReplyList = candidatePool.slice(0, maxTopCount);
 
-      if (withRedundList) {
-        post.nestedRedundReplies = functions.createNestedRedundantList(
-          this.clone(replyList),
-          post.topReplyList,
-        );
-      }
+      // 「冗余楼中楼」入口已随脚本自建楼中楼下线（站方已自带多种楼中楼方式），
+      // 这里不再构建该列表；保留 createNestedRedundantList 本体以便日后恢复。
+      // if (withRedundList) {
+      //   post.nestedRedundReplies = functions.createNestedRedundantList(
+      //     this.clone(replyList),
+      //     post.topReplyList,
+      //   );
+      // }
       return post;
     },
     // 感谢数就地同步到派生列表（高赞/嵌套/冗余），不重建不重排，避免感谢后回复瞬间位移
@@ -1068,6 +1071,19 @@
           console.warn("[V2EX Pro] 解析本地配置失败，重置为默认配置", e2);
         }
       }
+      // 迁移：脚本已不再提供自建楼中楼（站方 /settings 已有多套方案），
+      // 老配置里存的楼中楼类型会找不到对应 UI，统一回落到站方原版列表。
+      {
+        const CD = CommentDisplayType;
+        const retired = [
+          CD.FloorInFloor,
+          CD.FloorInFloorNoCallUser,
+          CD.FloorInFloorNested,
+        ];
+        if (retired.includes(window.config.commentDisplayType)) {
+          window.config.commentDisplayType = CD.V2exOrigin;
+        }
+      }
       configMap[userName] = window.config;
       localStorage.setItem("v2ex-config", JSON.stringify(configMap));
     },
@@ -1218,7 +1234,9 @@
         collapseHeight: 900,
         //长内容折叠阈值（px）
         viewType: "table",
-        commentDisplayType: CommentDisplayType.FloorInFloorNoCallUser,
+        // 默认用站方原版列表：站方已自带楼中楼（/settings 可选多种方式），
+        // 脚本的楼中楼入口已注释，默认值不能再落在脚本自建的楼中楼模式上。
+        commentDisplayType: CommentDisplayType.V2exOrigin,
         newTabOpen: false,
         //新标签打开
         newTabOpenActive: false,
@@ -3418,74 +3436,76 @@
               vue.unref(state).showChangeDisplayType
                 ? (vue.openBlock(),
                   vue.createElementBlock("div", _hoisted_3$b, [
-                    vue.createElementVNode(
-                      "div",
-                      {
-                        class: vue.normalizeClass([
-                          "item",
-                          _ctx.displayType ===
-                            vue.unref(CommentDisplayType)
-                              .FloorInFloorNoCallUser && "active",
-                        ]),
-                        onClick:
-                          _cache[2] ||
-                          (_cache[2] = vue.withModifiers(
-                            ($event) =>
-                              changeOption(
-                                vue.unref(CommentDisplayType)
-                                  .FloorInFloorNoCallUser,
-                              ),
-                            ["stop"],
-                          )),
-                      },
-                      "楼中楼 ",
-                      2,
-                    ),
-                    vue.createElementVNode(
-                      "div",
-                      {
-                        class: vue.normalizeClass([
-                          "item",
-                          _ctx.displayType ===
-                            vue.unref(CommentDisplayType).FloorInFloor &&
-                            "active",
-                        ]),
-                        onClick:
-                          _cache[3] ||
-                          (_cache[3] = vue.withModifiers(
-                            ($event) =>
-                              changeOption(
-                                vue.unref(CommentDisplayType).FloorInFloor,
-                              ),
-                            ["stop"],
-                          )),
-                      },
-                      "楼中楼(@) ",
-                      2,
-                    ),
-                    vue.createElementVNode(
-                      "div",
-                      {
-                        class: vue.normalizeClass([
-                          "item",
-                          _ctx.displayType ===
-                            vue.unref(CommentDisplayType).FloorInFloorNested &&
-                            "active",
-                        ]),
-                        onClick:
-                          _cache[4] ||
-                          (_cache[4] = vue.withModifiers(
-                            ($event) =>
-                              changeOption(
-                                vue.unref(CommentDisplayType)
-                                  .FloorInFloorNested,
-                              ),
-                            ["stop"],
-                          )),
-                      },
-                      "冗余楼中楼 ",
-                      2,
-                    ),
+                    // 站方 2026-11 起在 /settings 提供了多种楼中楼显示方式，
+                    // 脚本不再自行实现楼中楼，以下三个选项注释掉（保留「只看楼主」「V2原版」）。
+                    // vue.createElementVNode(
+                    //   "div",
+                    //   {
+                    //     class: vue.normalizeClass([
+                    //       "item",
+                    //       _ctx.displayType ===
+                    //         vue.unref(CommentDisplayType)
+                    //           .FloorInFloorNoCallUser && "active",
+                    //     ]),
+                    //     onClick:
+                    //       _cache[2] ||
+                    //       (_cache[2] = vue.withModifiers(
+                    //         ($event) =>
+                    //           changeOption(
+                    //             vue.unref(CommentDisplayType)
+                    //               .FloorInFloorNoCallUser,
+                    //           ),
+                    //         ["stop"],
+                    //       )),
+                    //   },
+                    //   "楼中楼 ",
+                    //   2,
+                    // ),
+                    // vue.createElementVNode(
+                    //   "div",
+                    //   {
+                    //     class: vue.normalizeClass([
+                    //       "item",
+                    //       _ctx.displayType ===
+                    //         vue.unref(CommentDisplayType).FloorInFloor &&
+                    //         "active",
+                    //     ]),
+                    //     onClick:
+                    //       _cache[3] ||
+                    //       (_cache[3] = vue.withModifiers(
+                    //         ($event) =>
+                    //           changeOption(
+                    //             vue.unref(CommentDisplayType).FloorInFloor,
+                    //           ),
+                    //         ["stop"],
+                    //       )),
+                    //   },
+                    //   "楼中楼(@) ",
+                    //   2,
+                    // ),
+                    // vue.createElementVNode(
+                    //   "div",
+                    //   {
+                    //     class: vue.normalizeClass([
+                    //       "item",
+                    //       _ctx.displayType ===
+                    //         vue.unref(CommentDisplayType).FloorInFloorNested &&
+                    //         "active",
+                    //     ]),
+                    //     onClick:
+                    //       _cache[4] ||
+                    //       (_cache[4] = vue.withModifiers(
+                    //         ($event) =>
+                    //           changeOption(
+                    //             vue.unref(CommentDisplayType)
+                    //               .FloorInFloorNested,
+                    //           ),
+                    //         ["stop"],
+                    //       )),
+                    //   },
+                    //   "冗余楼中楼 ",
+                    //   2,
+                    // ),
                     vue.createElementVNode(
                       "div",
                       {
@@ -5115,7 +5135,7 @@
                                       (_cache[56] = vue.createElementVNode(
                                         "label",
                                         { class: "item-title" },
-                                        "单独打开主题时默认显示楼中楼",
+                                        "单独打开主题时自动弹出详情面板",
                                         -1,
                                       )),
                                     vue.createElementVNode("div", _hoisted_36, [
@@ -5140,7 +5160,7 @@
                                     (_cache[57] = vue.createElementVNode(
                                       "div",
                                       { class: "desc" },
-                                      " 单独打开这种地址 https://v2ex.com/t/xxxx 时，是否默认显示楼中楼 ",
+                                      " 单独打开这种地址 https://v2ex.com/t/xxxx 时，是否自动弹出脚本的详情面板 ",
                                       -1,
                                     )),
                                 ]),
@@ -15110,20 +15130,90 @@
       return `${d.getUTCFullYear()}/${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
     }
 
+    // 签到请求统一走 GM_xmlhttpRequest：原生 fetch 在用户脚本沙箱里偶发不携带当前站点
+    // 登录 Cookie，/mission/daily 会被当成未登录页，进而被误判为“今日已签到”而静默跳过。
+    // GM 层请求稳定携带同源 Cookie，与 H5 端保持一致。
+    const signinFetch = (url) =>
+      new Promise((resolve) => {
+        try {
+          (typeof _GM_xmlhttpRequest === "function"
+            ? _GM_xmlhttpRequest
+            : GM_xmlhttpRequest)({
+            method: "GET",
+            url,
+            timeout: 15000,
+            onload: (res) =>
+              resolve({
+                ok: res.status >= 200 && res.status < 400,
+                status: res.status,
+                text: res.responseText || "",
+                finalUrl: res.finalUrl || "",
+              }),
+            onerror: () =>
+              resolve({ ok: false, status: 0, text: "", finalUrl: "" }),
+            ontimeout: () =>
+              resolve({ ok: false, status: 0, text: "", finalUrl: "" }),
+          });
+        } catch (e2) {
+          resolve({ ok: false, status: 0, text: "", finalUrl: "" });
+        }
+      });
+
+    // “今日未签”最可靠的信号：daily 页里存在兑换入口（后端路由，与模板/文案无关）。
+    // “已连续登录 / fa-ok-sign / 每日登录奖励已领取”等文案在多种模板里都会出现，
+    // 未签时也可能命中，绝不能作为已签依据。
+    const hasRedeemEntry = (html) =>
+      /\/mission\/daily\/redeem\?once=\d+/.test(html);
+    const isDailyRewardPage = (html) =>
+      html.includes("每日登录奖励") ||
+      html.includes("mission/daily") ||
+      html.includes("每日任务");
+
+    const extractRedeemUrl = (dailyHtml) => {
+      let redeemMatch =
+        dailyHtml.match(/\/mission\/daily\/redeem\?once=\d+/) ||
+        dailyHtml.match(
+          /location\.href\s*=\s*['"]([^'"]*redeem\?once=\d+)['"]/,
+        );
+      if (redeemMatch) {
+        let redeemUrl = redeemMatch[1] || redeemMatch[0];
+        return redeemUrl.startsWith("/")
+          ? location.origin + redeemUrl
+          : redeemUrl;
+      }
+      // 兜底方案：从当前页面工具栏寻找 once
+      let toolsEl = document.querySelector("div#Top .tools, #menu-body");
+      let onceMatch =
+        (toolsEl ? toolsEl.innerHTML.match(/once=(\d+)/) : null) ||
+        dailyHtml.match(/once=(\d+)/);
+      if (onceMatch) {
+        let onceToken = onceMatch[1] ? `once=${onceMatch[1]}` : onceMatch[0];
+        return `${location.origin}/mission/daily/redeem?${onceToken}`;
+      }
+      return null;
+    };
+
     async function qianDao() {
       let timeNow = getV2exDateStr();
-      let timeOld = localStorage.getItem("menu_clockInTime");
 
-      // 1. 如果本地记录今天已签过到，直接略过，不发网络请求，不弹任何提示
-      if (timeOld && timeOld === timeNow) {
-        return;
+      // 1. 本地记录今天已签过到：确认一次再决定是否跳过。
+      //    旧版本在未登录/异常页上会误写这个标记，导致本端永远跳过、每天“签到不成功”。
+      //    只有 daily 页确实显示已签（或请求失败需保守跳过）才维持；否则清掉标记继续签到。
+      if (localStorage.getItem("menu_clockInTime") === timeNow) {
+        let probe = await signinFetch(location.origin + "/mission/daily");
+        if (!probe.ok) {
+          return;
+        }
+        let probeHtml = probe.text;
+        // 只有“无兑换入口 + 正常奖励页”才是真已签；页面还有 redeem 入口说明未签，标记是误写的。
+        if (!hasRedeemEntry(probeHtml) && isDailyRewardPage(probeHtml)) {
+          return;
+        }
+        localStorage.removeItem("menu_clockInTime");
       }
 
-      // 2. 如果在首页且没有签到按钮（右侧已有登录态），说明今日已在其他端完成签到，直接同步记录并静默略过
+      // 2. 如果在首页且有特别奖励入口就直接点掉
       if (window.pageType === PageType.Home) {
-        let qiandao = document.querySelector(
-          '.box .inner a[href="/mission/daily"]',
-        );
         let gift = document.getElementById("gift_v2excellent");
         if (gift) {
           gift.click();
@@ -15136,13 +15226,9 @@
           }, 500);
           return;
         }
-        if (!qiandao) {
-          let userBox = document.querySelector("#Rightbar .box .inner");
-          if (userBox) {
-            localStorage.setItem("menu_clockInTime", timeNow);
-            return;
-          }
-        }
+        // 首页没有签到入口时不再直接写“今日已签”标记后返回。
+        // 模板结构差异或局部渲染都可能造成误判，让本端永远跳过签到。
+        // 改为落到下面的并发锁与 doAutoSignIn，由 /mission/daily 权威确认签到状态。
       }
 
       // 3. 并发防重锁（防止多标签页同时并发签到）
@@ -15166,75 +15252,82 @@
       );
 
       // 第一步：探测 /mission/daily 页面状态，精准判断是否需要签到并获取权威的 redeem?once= 参数
-      let dailyRes;
-      try {
-        dailyRes = await fetch(location.origin + "/mission/daily", {
-          credentials: "same-origin",
-        });
-      } catch (err) {
-        console.warn("[V2EX Pro] 请求 /mission/daily 失败:", err);
-        return;
-      }
-
+      let dailyRes = await signinFetch(location.origin + "/mission/daily");
       if (!dailyRes.ok) {
+        console.warn(
+          "[V2EX Pro] 请求 /mission/daily 失败, HTTP:",
+          dailyRes.status,
+        );
+        eventBus.emit(CMD.SHOW_MSG, {
+          type: "warning",
+          text: "自动签到：网络请求失败，请稍后重试",
+        });
         return;
       }
 
-      let dailyHtml = await dailyRes.text();
+      let dailyHtml = dailyRes.text;
 
-      // 判断是否已经签过到（页面出现“每日登录奖励已领取”或没有“领取”按钮）
-      let hasRedeemBtn =
-        dailyHtml.includes('value="领取') ||
-        dailyHtml.includes("mission/daily/redeem");
-      if (!hasRedeemBtn) {
-        // 已签到过：直接略过，静默记录本地时间戳，不弹任何提示
+      // 以“是否还有兑换入口”为权威判断签到状态：
+      // 1) 正常奖励页且无兑换入口 → 今日已签，静默记录时间戳并跳过；
+      // 2) 有兑换入口 → 未签，继续兑换；
+      // 3) 非奖励页（未登录跳转/异常页）→ 不写标记，允许下次重试。
+      let dailyEntry = hasRedeemEntry(dailyHtml);
+      let dailyPage = isDailyRewardPage(dailyHtml);
+      if (!dailyEntry && dailyPage) {
         localStorage.setItem("menu_clockInTime", timeNow);
         console.info("[V2EX Pro] 检测到今日已完成签到，静默跳过。");
         return;
       }
 
-      // 第二步：提取确切的兑换 URL（从官方按钮的 onclick 或链接中提取）
-      let redeemMatch =
-        dailyHtml.match(/\/mission\/daily\/redeem\?once=\d+/) ||
-        dailyHtml.match(
-          /location\.href\s*=\s*['"]([^'"]*redeem\?once=\d+)['"]/,
+      if (!dailyEntry) {
+        console.warn(
+          "[V2EX Pro] 签到状态未知：未检测到兑换入口，页面可能未登录或异常。",
         );
-      let redeemUrl = "";
-      if (redeemMatch) {
-        redeemUrl = redeemMatch[1] || redeemMatch[0];
-        if (redeemUrl.startsWith("/")) {
-          redeemUrl = location.origin + redeemUrl;
-        }
-      } else {
-        // 兜底方案：从当前页面工具栏寻找 once
-        let toolsEl = document.querySelector("div#Top .tools, #menu-body");
-        let onceMatch = toolsEl ? toolsEl.innerHTML.match(/once=(\d+)/) : null;
-        if (onceMatch) {
-          redeemUrl = location.origin + "/mission/daily/redeem?" + onceMatch[0];
-        }
+        eventBus.emit(CMD.SHOW_MSG, {
+          type: "warning",
+          text: "自动签到：未能确认签到状态，请检查登录态",
+        });
+        return;
       }
 
+      // 第二步：提取确切的兑换 URL
+      let redeemUrl = extractRedeemUrl(dailyHtml);
       if (!redeemUrl) {
         console.warn("[V2EX Pro] 无法获取签到 redeem URL！");
+        eventBus.emit(CMD.SHOW_MSG, {
+          type: "warning",
+          text: "自动签到：无法获取签到凭证，请稍后重试",
+        });
         return;
       }
 
       // 第三步：发起签到兑换请求
-      let redeemRes;
-      try {
-        redeemRes = await fetch(redeemUrl, { credentials: "same-origin" });
-      } catch (err) {
-        console.warn("[V2EX Pro] 签到兑换请求失败:", err);
+      let redeemRes = await signinFetch(redeemUrl);
+      if (!redeemRes.ok) {
+        console.warn(
+          "[V2EX Pro] 签到兑换请求失败, HTTP:",
+          redeemRes.status,
+        );
+        eventBus.emit(CMD.SHOW_MSG, {
+          type: "warning",
+          text: "自动签到：兑换请求失败，请稍后重试",
+        });
         return;
       }
 
-      let resultHtml = await redeemRes.text();
-      let isSuccess =
-        resultHtml.includes("fa-ok-sign") ||
-        resultHtml.includes("已连续登录") ||
-        resultHtml.includes("每日登录奖励已领取");
+      // 第四步：以 /mission/daily 的权威状态复核签到结果。
+      // 部分 GM 引擎不跟随 redeem 的 302 跳转，redeem 响应体为空，
+      // 仅凭响应文案会误判为失败。复查 daily 页最可靠。
+      let verifyRes = await signinFetch(
+        location.origin + "/mission/daily?t=" + Date.now(),
+      );
+      let verifyClaimed =
+        verifyRes.ok &&
+        !hasRedeemEntry(verifyRes.text) &&
+        isDailyRewardPage(verifyRes.text);
+      let resultHtml = redeemRes.text + "\n" + verifyRes.text;
 
-      if (isSuccess) {
+      if (verifyClaimed) {
         localStorage.setItem("menu_clockInTime", timeNow);
         let daysMatch = resultHtml.match(/已连续登录\s*(\d+?)\s*天/);
         let daysText = daysMatch ? `已连续登录 ${daysMatch[1]} 天` : "";
@@ -15261,8 +15354,32 @@
         if (qiandao) {
           qiandao.textContent = "自动签到未成功，请手动签到";
         }
+        eventBus.emit(CMD.SHOW_MSG, {
+          type: "warning",
+          text: "自动签到未成功，请手动签到",
+        });
       }
     }
+
+    // 顶栏异步渲染，轮询等待登录态出现（最多 6 秒）。
+    // 部分页面顶栏 DOM 结构差异或局部渲染会漏判，把“页面存在签到入口”也作为登录信号。
+    const hasSigninEntry = () =>
+      !!document.querySelector(
+        'a[href="/mission/daily"], a[href*="/mission/daily"], #gift_v2excellent',
+      );
+    const scheduleCheckin = () => {
+      let retries = 0;
+      const tryRun = () => {
+        if (window.isLogin || hasSigninEntry()) {
+          void qianDao();
+          return;
+        }
+        retries += 1;
+        if (retries < 20) setTimeout(tryRun, 300);
+      };
+      tryRun();
+    };
+
     // ---------- 用户标签本机缓存（自 v2ex-H5 移植） ----------
     const LOCAL_TAGS_KEY = "v2p_tags";
 
@@ -17828,6 +17945,15 @@
       window.pageData = pageData;
       window.targetUserName = username;
       initStyle();
+      // 自动签到调度尽量前置：init 后续分支（Post 页冲突暂停、回复过多等）可能提前 return，
+      // 放在末尾会让这些页面永远不触发签到。此处 pageType 已就绪，轮询仍会等登录态渲染完成。
+      if (window.config.autoSignin) {
+        try {
+          scheduleCheckin();
+        } catch (e2) {
+          console.warn("[V2EX Pro] 自动签到调度异常:", e2);
+        }
+      }
       applyPrivacyMode(Boolean(window.config?.privacyMode));
       // 列表页启用意图预取（首页/节点），只读加速站内详情秒开
       if (
@@ -18028,11 +18154,6 @@
       applyPrivacyMode(Boolean(window.config?.privacyMode));
       if (window.isLogin) {
         initNoteData();
-        try {
-          if (window.config.autoSignin) qianDao();
-        } catch (e2) {
-          // 静默：原为调试日志
-        }
       }
       addSettingText();
       initMonkeyMenu();

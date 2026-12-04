@@ -22,4 +22,6 @@ Thumbs.db
 *.log
 npm-debug.log*
 
+.alma-snapshots
 .spec-workflow
+.serena
