@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         V2EX Pro - PC style
 // @namespace    https://github.com/git710/V2EX-Pro
-// @version      1.0.7
+// @version      1.0.8
 // @description  V2EX Pro PC 端样式脚本：统一设计 Token、四主题（浅色/晨光/水色/深色）、防闪烁背景与主题类注入。须先于「V2EX Pro - PC」主脚本启用。
 // @description:zh-CN  V2EX Pro PC 端样式脚本：统一设计 Token、四主题（浅色/晨光/水色/深色）、防闪烁背景与主题类注入。须先于「V2EX Pro - PC」主脚本启用。
 // @author       git710
@@ -2135,54 +2135,6 @@ img[data-v-6f61a860] {
   cursor: pointer;
 }
 
-.top-sub-comment[data-v-d3f8c94b] {
-  width: 100%;
-  box-sizing: border-box;
-  margin-top: 0.8rem;
-  display: flex;
-  position: relative;
-}
-
-.top-sub-comment .expand-line[data-v-d3f8c94b] {
-  width: 1.6rem;
-  position: relative;
-}
-
-.top-sub-comment .expand-line[data-v-d3f8c94b]:after {
-  position: absolute;
-  left: 50%;
-  top: 2%;
-  content: " ";
-  height: 98%;
-  width: 0;
-  border-right: 1px solid var(--color-top-reply-wrap-line);
-}
-
-.top-sub-comment .right[data-v-d3f8c94b] {
-  flex: 1;
-  width: calc(100% - 3rem);
-}
-
-.top-sub-comment .right .w .post-editor-wrapper[data-v-d3f8c94b] {
-  margin-top: 1rem;
-}
-
-.top-sub-comment[data-v-d3f8c94b] .avatar {
-  display: none !important;
-}
-
-.top-sub-comment.top-sub-reply[data-v-d3f8c94b]:first-child {
-  margin-top: 0;
-}
-
-.top-sub-comment.top-sub-reply>.expand-line[data-v-d3f8c94b] {
-  width: 1rem;
-}
-
-.top-sub-comment.top-sub-reply>.expand-line[data-v-d3f8c94b]:after {
-  display: none;
-}
-
 .comment[data-v-984ba483] {
   width: 100%;
   box-sizing: border-box;
@@ -2195,17 +2147,44 @@ img[data-v-6f61a860] {
   margin-top: 0;
 }
 
+/* 浮层「树形缩进」：子回复缩进后，左侧用拐角连线指向父级楼层 */
+.comment.v2p-branch {
+  width: auto;
+  position: relative;
+}
+/* 接近站方 .reply-tree-join：竖线向上延伸接父楼、横线连到子楼头像 */
+.comment.v2p-branch::before {
+  content: "";
+  position: absolute;
+  left: -2.6rem;
+  top: -0.7rem;
+  width: 2.4rem;
+  height: 3rem;
+  border-left: 1px solid rgba(97, 109, 132, 0.55);
+  border-bottom: 1px solid rgba(97, 109, 132, 0.55);
+  border-bottom-left-radius: 8px;
+  pointer-events: none;
+}
+html.dark .comment.v2p-branch::before,
+.Night .comment.v2p-branch::before {
+  border-left-color: rgba(255, 255, 255, 0.24);
+  border-bottom-color: rgba(255, 255, 255, 0.24);
+}
+/* 子回复头像缩小（对齐站方树形缩进：父楼大头像，子回复小头像） */
+.comment.v2p-branch .Author-left .avatar,
+.comment.v2p-branch .Author-left .avatar img {
+  width: 18px !important;
+  height: 18px !important;
+  max-width: 18px !important;
+  max-height: 18px !important;
+}
+
 .comment.ding[data-v-984ba483] {
   background: rgba(255, 255, 0, 0.3) !important;
 }
 
-.comment.isSimple .avatar[data-v-984ba483],
-.comment.isSimple .expand-line[data-v-984ba483] {
+.comment.isSimple .avatar[data-v-984ba483] {
   display: none;
-}
-
-.comment.isSimple .simple-wrapper[data-v-984ba483] {
-  padding-left: 2.8rem;
 }
 
 .comment.isSimple .w[data-v-984ba483] {
@@ -2213,40 +2192,12 @@ img[data-v-6f61a860] {
   padding-top: 0.5rem;
 }
 
-.comment .comment-content-w .more[data-v-984ba483] {
-  text-align: center;
-  margin: 2rem 0;
-}
-
 .comment .comment-content[data-v-984ba483] {
-  display: flex;
   position: relative;
-}
-
-.comment .comment-content .expand-line[data-v-984ba483] {
-  cursor: pointer;
-  margin-top: 0.6rem;
-  width: 2rem;
-  min-width: 2rem;
-  position: relative;
-}
-
-.comment .comment-content .expand-line[data-v-984ba483]:after {
-  position: absolute;
-  left: 50%;
-  content: " ";
-  height: 100%;
-  width: 0;
-  border-right: 1px solid var(--color-line);
-}
-
-.comment .comment-content .expand-line[data-v-984ba483]:hover:after {
-  border-right: 2px solid var(--color-active);
 }
 
 .comment .comment-content .right[data-v-984ba483] {
-  flex: 1;
-  width: calc(100% - 3rem);
+  width: 100%;
 }
 
 .comment .comment-content .right .w[data-v-984ba483] {
@@ -2281,35 +2232,6 @@ img[data-v-6f61a860] {
   margin-top: 1rem;
   font-size: 1.2rem;
   color: var(--color-danger);
-}
-
-.reply-count[data-v-984ba483] {
-  padding: 0.8rem 0 0.4rem;
-  border-radius: 0.2rem;
-  font-size: 1.3rem;
-  display: flex;
-  align-items: center;
-  color: var(--color-font);
-  gap: 1rem;
-  cursor: pointer;
-}
-
-.reply-count .gang[data-v-984ba483] {
-  width: 2rem;
-  height: 0;
-  border-bottom: 1px solid #d5d5d5;
-}
-
-.reply-count svg[data-v-984ba483] {
-  font-size: 1rem;
-}
-
-.top-reply-wrap[data-v-984ba483] {
-  background: var(--color-top-reply-wrap-bg);
-  border-radius: var(--radius-md);
-  padding: 0.6rem;
-  padding-left: 0;
-  margin-left: 1rem;
 }
 
 .toolbar[data-v-30dac564] {
@@ -3057,7 +2979,6 @@ img[data-v-d39217d8] {
 .specific-area[data-v-d39217d8] {
   --color-line: #6a6868;
   --color-floor: rgba(71, 71, 71, 0.48);
-  --color-top-reply-wrap-bg: rgba(71, 71, 71, 0.48);
   --color-sp-btn-bg: rgba(71, 71, 71, 0.48);
   --color-editor-toolbar: #303e64;
   --color-font-pure: white;
@@ -3472,8 +3393,6 @@ img[data-v-d39217d8] {
   --color-editor-toolbar: var(--v2p-color-bg-block);
   --color-sp-btn-bg: var(--v2p-color-button-background);
   --color-call-list-bg: var(--v2p-color-bg-content);
-  --color-top-reply-wrap-bg: var(--v2p-color-bg-reply);
-  --color-top-reply-wrap-line: var(--v2p-color-border);
   --color-danger: var(--v2p-color-error);
   --color-link-visited: var(--v2p-color-link-visited);
   --shadow-sm: var(--v2p-box-shadow);
@@ -4103,38 +4022,6 @@ body :is(.topic_content, .reply_content) a[href^="http"]:hover {
   padding-left: 12px !important;
 }
 
-/* 嵌套层级线：常态可见，hover 强调 */
-.comment .comment-content .expand-line[data-v-984ba483]::after,
-.top-sub-comment .expand-line[data-v-d3f8c94b]::after {
-  border-right-color: var(--v2-line) !important;
-  transition: border-color 0.2s ease;
-}
-
-.comment .comment-content .expand-line[data-v-984ba483]:hover::after {
-  border-right: 2px solid var(--v2-primary) !important;
-}
-
-/* 高赞/嵌套容器：透明底转细边框卡片 */
-.top-reply-wrap[data-v-984ba483] {
-  background: transparent !important;
-  border: 1px solid var(--v2-line);
-  border-radius: var(--v2-radius-md) !important;
-  padding: 8px 12px !important;
-  margin: 8px 0 0 12px !important;
-}
-
-.reply-count[data-v-984ba483] {
-  padding: 10px 0 4px !important;
-  font-size: 12.5px !important;
-  color: var(--v2-font) !important;
-  gap: 8px !important;
-}
-
-.reply-count .gang[data-v-984ba483] {
-  border-bottom-color: currentColor !important;
-  opacity: 0.4;
-}
-
 /* 作者头 + 徽章：圆形头像 + 胶囊徽章，废弃 #047857 */
 .Author .Author-left .avatar img[data-v-64aa1930],
 .comment .avatar img[data-v-4a063111] {
@@ -4309,7 +4196,6 @@ body :is(.topic_content, .reply_content) code {
 }
 
 /* 数字对齐：楼层 / 计数 / 链接数 / 时间用等宽数字 */
-.reply-count,
 .floor,
 .link-num,
 .no,

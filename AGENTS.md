@@ -65,6 +65,7 @@ node bump-version.mjs              # 四份脚本补丁号 +1
 - 站内请求统一基于当前 `location.origin`（H5 中为 `V2EX_ORIGIN`）拼接；链接判断使用 `isV2exHost()` / `isExternalLink()`。**不要在业务代码里硬编码 `https://www.v2ex.com`**，否则镜像站会跨站。
 - 出网请求只用于既有功能：官方站接口、Imgur、Iconify、钉钉 Webhook、用户自填的 WebDAV。不要新增遥测、埋点或项目自有后端。
 - **站方已有的能力不要重做**：V2EX 近年持续补齐原生功能（楼中楼层级与连线、回复展示方式等，见站内 `/settings`）。脚本的定位是补站方没有的（签到、标签、高赞、图片查看器等），不是替换站方的排版。判定标准：若脚本的实现在**重排站方 DOM 结构**或**改写其布局几何**（padding / margin / border / position / 尺寸），应直接让位给站方，脚本侧只做配色与排版微调。
+- **自建楼中楼已彻底移除（不要再加回来）**：PC 端的 `createNestedList` / `findChildren` / `TopSubComment` 组件、`nestedReplies` 数据、`CommentDisplayType.FloorInFloor*` 分支，以及 H5 端按 @ 重排楼层的逻辑与 `.v2p-indent` 类均已删除。层级来源统一为：主题独立页 `/t/` 完全交还站方原样；浮层预览不建嵌套树，只读取站方 cell 的 `data-depth` 计算 `depth`，用 `indentStyle`（margin 缩进）+ `.v2p-branch` 伪元素拐角连线呈现树形缩进。不要再引入递归渲染 children 的旧实现。
 
 ## 代码约定
 

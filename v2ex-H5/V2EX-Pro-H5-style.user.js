@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         V2EX Pro - H5 style
 // @namespace    https://github.com/git710/V2EX-Pro
-// @version      1.0.7
+// @version      1.0.8
 // @description  V2EX Pro 移动端样式脚本：设计 Token、四主题（浅色/晨光/水色/深色）、防闪烁注入与响应式布局。须与「V2EX Pro - H5」主脚本一同启用。
 // @description:zh-CN  V2EX Pro 移动端样式脚本：设计 Token、四主题（浅色/晨光/水色/深色）、防闪烁注入与响应式布局。须与「V2EX Pro - H5」主脚本一同启用。
 // @author       git710
@@ -2090,11 +2090,6 @@ html.v2p-topnav-pending #Top .tools {
     padding: 0;
     box-shadow: none;
 }
-#Main .cell[id^="r"]:not([data-depth]) > table ~ .cell[id^="r"] .cell[id^="r"].v2p-indent {
-
-    border-left: 2px solid var(--v2p-color-border-darker);
-    padding:10px 10px 2px 10px;
-}
 #Main .cell[id^="r"]:not([data-depth]) > table ~ .cell[id^="r"] tr td:first-of-type {
     width: 25px;
 }
@@ -4086,22 +4081,6 @@ a.v2p-topic-preview-title-link:hover {
     border-radius: 4px;
     background-color: var(--v2p-color-bg-block);
 }
-/* 高赞回复内嵌的子回复，按层级缩进 */
-.v2p-top-reply-child {
-    margin-top: 8px;
-    margin-bottom: 0;
-    padding: 8px 10px;
-    padding-left: calc(10px + var(--v2p-top-reply-level, 1) * 12px);
-    border: none;
-    border-left: 2px solid var(--v2p-color-accent-400);
-    border-radius: 0;
-}
-.v2p-top-reply-child .v2p-top-reply-content {
-    -webkit-line-clamp: 2;
-}
-.v2p-top-reply-child .v2p-top-reply-member {
-    max-width: 50%;
-}
 /* 跳转定位到原楼层时的高亮提示 */
 .cell[id^="r_"].v2p-top-reply-flash {
     animation: v2p-top-reply-flash 1.6s ease-in-out;
@@ -4518,9 +4497,6 @@ a:link.v2p-topic-preview-retry {
     text-decoration: underline 1px;
     text-underline-offset: var(--v2p-underline-offset);
     cursor: pointer;
-}
-.v2p-indent .v2p-member-ref {
-    display: none;
 }
 .v2p-member-ref + br {
     display: none;
@@ -5044,17 +5020,6 @@ width:30px !important;
 }
 .v2p-mobile #notifications .cell > table > tbody > tr > td:nth-child(2) {
     padding-left:10px !important;
-}
-.v2p-mobile .v2p-indent {
-    background-color: var(--bg-reply);
-    border-left: 2px solid var(--v2p-color-border-darker);
-    border-top: 1px solid var(--v2p-color-border-darker);
-    --bg-reply: var(--v2p-color-bg-reply);
-    position: relative;
-    z-index: var(--zidx-expand-btn);
-    padding: var(--v2p-tp-nested-pd);
-    border-radius: 10px;
-    margin: 10px 0 0 5px;
 }
 /* 让 svg 图标统一垂直对齐 */
 .v2p-mobile .fr svg {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         V2EX Pro - PC
 // @namespace    https://github.com/git710/V2EX-Pro
-// @version      1.0.7
+// @version      1.0.8
 // @description  V2EX 网页增强脚本（PC 端）：弹框查看主题、回复定位与上下文、高赞回复、用户标签、成员悬浮卡、表情回复、Base64 工具箱、顶部导航自定义、自动签到、钉钉通知。须与「V2EX Pro - PC style」样式脚本一同启用。
 // @description:zh-CN  V2EX 网页增强脚本（PC 端）：弹框查看主题、回复定位与上下文、高赞回复、用户标签、成员悬浮卡、表情回复、Base64 工具箱、顶部导航自定义、自动签到、钉钉通知。须与「V2EX Pro - PC style」样式脚本一同启用。
 // @author       git710
@@ -59,13 +59,8 @@
     PageType2["Hot"] = "Hot";
     return PageType2;
   })(PageType || {});
+  // 回复展示方式：楼中楼层级展示已交给站方，脚本只保留平铺的排序 / 筛选模式。
   var CommentDisplayType = /* @__PURE__ */ ((CommentDisplayType2) => {
-    CommentDisplayType2[(CommentDisplayType2["FloorInFloor"] = 0)] =
-      "FloorInFloor";
-    CommentDisplayType2[(CommentDisplayType2["FloorInFloorNoCallUser"] = 4)] =
-      "FloorInFloorNoCallUser";
-    CommentDisplayType2[(CommentDisplayType2["FloorInFloorNested"] = 5)] =
-      "FloorInFloorNested";
     CommentDisplayType2[(CommentDisplayType2["Like"] = 1)] = "Like";
     CommentDisplayType2[(CommentDisplayType2["V2exOrigin"] = 2)] = "V2exOrigin";
     CommentDisplayType2[(CommentDisplayType2["OnlyOp"] = 3)] = "OnlyOp";
@@ -482,7 +477,7 @@
       }
       return item;
     },
-    createList(post, replyList, withRedundList = true) {
+    createList(post, replyList) {
       post.replyList = replyList;
       // 排序快照：感谢操作只就地更新计数、不重建列表，排序基于快照避免回复瞬移
       replyList.forEach((v) => {
@@ -491,74 +486,78 @@
       let minCount = (window.config && window.config.topReplyLoveMinCount) || 3;
       let maxTopCount = (window.config && window.config.topReplyCount) || 5;
 
-      // 优化1：性能提升，不进行全局 JSON.parse 深拷贝，直接过滤满足门槛且有质量的回复
+      // 高赞回复：脚本自建楼中楼已彻底下线，这里只在原始回复里挑高赞项平铺展示，
+      // 不再构建嵌套树（层级展示交给站方 /settings），因此回复自身不再带 children。
       let candidates = replyList
         .filter(
           (v) => v.thankCount >= minCount && this.isQualityReply(v, minCount),
         )
-        .map((v) => ({ ...v }));
+        .map((v) => {
+          let item = { ...v };
+          item.children = [];
+          item.replyCount = 0;
+          return item;
+        });
 
-      // 优化2：解析被回复的父级上下文（解决子回复脱离上下文问题）
+      // 解析被回复的父级上下文（保留「回复 #N @user」引用条，与层级无关）
       candidates.forEach((item) => {
         this.attachParentContext(item, replyList);
       });
 
-      // 预选出可能的高赞候选集合（扩大候选池，为后续嵌套计算后的互动数加权预留空间）
+      // 获赞数降序 -> 楼层先发者优先
       candidates.sort(
         (a, b) => b.thankCount - a.thankCount || a.floor - b.floor,
       );
-      let candidatePool = candidates.slice(0, Math.max(maxTopCount * 3, 15));
+
+      // 计算「树形缩进」层级 depth：第 N 楼若回复了第 M 楼（replyFloor=M 且 M<N），
+      // depth = depth[M] + 1，否则为 0。用于浮层按层级缩进展示（对齐站方树形缩进），
+      // 越界/自引用/环都会被 guard 截断，避免异常数据导致死循环。
+      let floorToItem = {};
+      replyList.forEach((v) => {
+        floorToItem[v.floor] = v;
+      });
+      replyList.forEach((v) => {
+        // 优先用站方真实层级 data-depth（服务端已知，不依赖回复文本）
+        if (typeof v.dataDepth === "number" && v.dataDepth >= 0) {
+          v.depth = v.dataDepth;
+          return;
+        }
+        // 回退：靠回复文本里的 @用户 + #楼层 推断层级
+        let depth = 0;
+        let cur = v;
+        let guard = 0;
+        while (
+          cur &&
+          cur.replyFloor > 0 &&
+          cur.replyFloor < cur.floor &&
+          guard < 30
+        ) {
+          let parent = floorToItem[cur.replyFloor];
+          if (!parent || parent === cur) break;
+          depth += 1;
+          cur = parent;
+          guard += 1;
+        }
+        v.depth = depth;
+      });
 
       post.replyCount = replyList.length;
       post.allReplyUsers = Array.from(
         new Set(replyList.map((v) => v.username)),
       );
-
-      // 计算嵌套回复与子回复数量 replyCount
-      post.nestedReplies = functions.createNestedList(
-        this.clone(replyList),
-        candidatePool,
-      );
-
-      // 优化3：二级排序规则与综合热度排序（获赞数降序 -> 子回复讨论数降序 -> 楼层先发者优先）
-      candidatePool.sort((a, b) => {
-        let diff = b.thankCount - a.thankCount;
-        if (diff !== 0) return diff;
-        let replyDiff = (b.replyCount || 0) - (a.replyCount || 0);
-        if (replyDiff !== 0) return replyDiff;
-        return a.floor - b.floor;
-      });
-      post.topReplyList = candidatePool.slice(0, maxTopCount);
-
-      // 「冗余楼中楼」入口已随脚本自建楼中楼下线（站方已自带多种楼中楼方式），
-      // 这里不再构建该列表；保留 createNestedRedundantList 本体以便日后恢复。
-      // if (withRedundList) {
-      //   post.nestedRedundReplies = functions.createNestedRedundantList(
-      //     this.clone(replyList),
-      //     post.topReplyList,
-      //   );
-      // }
+      post.topReplyList = candidates.slice(0, maxTopCount);
       return post;
     },
-    // 感谢数就地同步到派生列表（高赞/嵌套/冗余），不重建不重排，避免感谢后回复瞬间位移
+    // 感谢数就地同步到高赞副本，不重建不重排，避免感谢后回复瞬间位移
     updateThankInDerivedLists(post, id, type) {
-      let visited = new Set();
-      let walk = (list) => {
-        if (!Array.isArray(list)) return;
+      let list = post.topReplyList;
+      if (Array.isArray(list)) {
         for (let item of list) {
-          if (!item || typeof item !== "object" || visited.has(item)) continue;
-          visited.add(item);
-          if (item.id === id) {
-            item.isThanked = type === "add";
-            item.thankCount =
-              (item.thankCount || 0) + (type === "add" ? 1 : -1);
-          }
-          if (item.children) walk(item.children);
+          if (!item || item.id !== id) continue;
+          item.isThanked = type === "add";
+          item.thankCount = (item.thankCount || 0) + (type === "add" ? 1 : -1);
         }
-      };
-      walk(post.topReplyList);
-      walk(post.nestedReplies);
-      walk(post.nestedRedundReplies);
+      }
       // 赞数变化后清掉该主题的分页缓存，下次打开重新统计
       if (post && post.id != null) {
         clearTopReplyCache(post.id);
@@ -572,168 +571,6 @@
           pre = pre.concat(i.replyList);
           return pre;
         }, []);
-    },
-    //查找子回复
-    findChildren(item, endList, all, topReplyList) {
-      var _a;
-      const fn = (child, endList2, parent) => {
-        child.level = parent.level + 1;
-        let rIndex2 = all.findIndex((v) => v.floor === child.floor);
-        if (rIndex2 > -1) {
-          all[rIndex2].isUse = true;
-        }
-        parent.children.push(
-          this.findChildren(child, endList2, all, topReplyList),
-        );
-      };
-      item.children = [];
-      let floorReplyList = [];
-      for (let i = 0; i < endList.length; i++) {
-        let currentItem = endList[i];
-        if (currentItem.isUse) continue;
-        if (currentItem.replyFloor === item.floor) {
-          if (
-            currentItem.replyUsers.length === 1 &&
-            currentItem.replyUsers[0] === item.username
-          ) {
-            currentItem.isUse = true;
-            floorReplyList.push({ endList: endList.slice(i + 1), currentItem });
-          } else {
-            currentItem.isWrong = true;
-          }
-        }
-      }
-      floorReplyList.reverse().forEach(({ currentItem, endList: endList2 }) => {
-        fn(currentItem, endList2, item);
-      });
-      let nextMeIndex = endList.findIndex((v) => {
-        var _a2;
-        return (
-          v.username === item.username &&
-          ((_a2 = v.replyUsers) == null ? void 0 : _a2[0]) !== item.username
-        );
-      });
-      let findList = nextMeIndex > -1 ? endList.slice(0, nextMeIndex) : endList;
-      for (let i = 0; i < findList.length; i++) {
-        let currentItem = findList[i];
-        if (currentItem.isUse) continue;
-        if (currentItem.replyUsers.length === 1) {
-          if (currentItem.replyFloor !== -1) {
-            if (
-              ((_a = all[currentItem.replyFloor - 1]) == null
-                ? void 0
-                : _a.username) === currentItem.replyUsers[0]
-            ) {
-              continue;
-            }
-          }
-          let endList2 = endList.slice(i + 1);
-          if (currentItem.username === item.username) {
-            if (currentItem.replyUsers[0] === item.username) {
-              fn(currentItem, endList2, item);
-            }
-            break;
-          } else {
-            if (currentItem.replyUsers[0] === item.username) {
-              fn(currentItem, endList2, item);
-            }
-          }
-        } else {
-          if (currentItem.username === item.username) break;
-        }
-      }
-      item.children = item.children.sort((a, b) => a.floor - b.floor);
-      item.replyCount = item.children.reduce((a, b) => {
-        return a + (b.children.length ? b.replyCount + 1 : 1);
-      }, 0);
-      let rIndex = topReplyList.findIndex((v) => v.floor === item.floor);
-      if (rIndex > -1) {
-        topReplyList[rIndex].children = item.children;
-        topReplyList[rIndex].replyCount = item.replyCount;
-      }
-      return item;
-    },
-    //生成嵌套回复
-    createNestedList(allList = [], topReplyList = []) {
-      if (!allList.length) return [];
-      let list = allList;
-      let nestedList = [];
-      list.forEach((item, index) => {
-        let startList = list.slice(0, index);
-        let startReplyUsers = Array.from(
-          new Set(startList.map((v) => v.username)),
-        );
-        let endList = list.slice(index + 1);
-        if (index === 0) {
-          nestedList.push(this.findChildren(item, endList, list, topReplyList));
-        } else {
-          if (!item.isUse) {
-            let isOneLevelReply = false;
-            if (item.replyUsers.length) {
-              if (item.replyUsers.length > 1) {
-                isOneLevelReply = true;
-              } else {
-                isOneLevelReply = !startReplyUsers.find(
-                  (v) => v === item.replyUsers[0],
-                );
-              }
-            } else {
-              isOneLevelReply = true;
-            }
-            if (isOneLevelReply) {
-              item.level = 0;
-              nestedList.push(
-                this.findChildren(item, endList, list, topReplyList),
-              );
-            }
-          }
-        }
-      });
-      return nestedList;
-    },
-    //生成嵌套冗余回复
-    createNestedRedundantList(allList = [], topReplyList) {
-      if (!allList.length) return [];
-      let list = allList;
-      let nestedList = [];
-      list.forEach((item, index) => {
-        let startList = list.slice(0, index);
-        let startReplyUsers = Array.from(
-          new Set(startList.map((v) => v.username)),
-        );
-        let endList = list.slice(index + 1);
-        if (index === 0) {
-          nestedList.push(this.findChildren(item, endList, list, topReplyList));
-        } else {
-          if (!item.isUse) {
-            let isOneLevelReply = false;
-            if (item.replyUsers.length) {
-              if (item.replyUsers.length > 1) {
-                isOneLevelReply = true;
-              } else {
-                isOneLevelReply = !startReplyUsers.find(
-                  (v) => v === item.replyUsers[0],
-                );
-              }
-            } else {
-              isOneLevelReply = true;
-            }
-            if (isOneLevelReply) {
-              item.level = 0;
-              nestedList.push(
-                this.findChildren(item, endList, list, topReplyList),
-              );
-            }
-          } else {
-            let newItem = this.clone(item);
-            newItem.children = [];
-            newItem.level = 0;
-            newItem.isDup = true;
-            nestedList.push(newItem);
-          }
-        }
-      });
-      return nestedList;
     },
     //解析A标签
     parseA(a) {
@@ -1072,16 +909,11 @@
         }
       }
       // 迁移：脚本已不再提供自建楼中楼（站方 /settings 已有多套方案），
-      // 老配置里存的楼中楼类型会找不到对应 UI，统一回落到站方原版列表。
+      // 老配置里存的楼中楼类型（历史值 0 / 4 / 5）会找不到对应 UI，统一回落到站方原版列表。
       {
-        const CD = CommentDisplayType;
-        const retired = [
-          CD.FloorInFloor,
-          CD.FloorInFloorNoCallUser,
-          CD.FloorInFloorNested,
-        ];
-        if (retired.includes(window.config.commentDisplayType)) {
-          window.config.commentDisplayType = CD.V2exOrigin;
+        const retiredValues = [0, 4, 5];
+        if (retiredValues.includes(window.config.commentDisplayType)) {
+          window.config.commentDisplayType = CommentDisplayType.V2exOrigin;
         }
       }
       configMap[userName] = window.config;
@@ -1150,8 +982,6 @@
     fr: "",
     replyList: [],
     topReplyList: [],
-    nestedReplies: [],
-    nestedRedundReplies: [],
     username: "",
     url: "",
     href: "",
@@ -3342,7 +3172,7 @@
           )
         ) {
           return changeOption(
-            state.lastDisplayType ?? CommentDisplayType.FloorInFloorNoCallUser,
+            state.lastDisplayType ?? CommentDisplayType.V2exOrigin,
           );
         }
         state.showChangeDisplayType = !state.showChangeDisplayType;
@@ -3357,18 +3187,11 @@
           judge = state.lastDisplayType;
         }
         switch (judge) {
-          case CommentDisplayType.FloorInFloorNoCallUser:
-            return "楼中楼";
-          case CommentDisplayType.FloorInFloor:
-            return "楼中楼(@)";
-          case CommentDisplayType.FloorInFloorNested:
-            return "冗余楼中楼";
-          case CommentDisplayType.V2exOrigin:
-            return "V2原版";
           case CommentDisplayType.OnlyOp:
             return "只看楼主";
+          case CommentDisplayType.V2exOrigin:
           default:
-            return "楼中楼";
+            return "V2原版";
         }
       });
       return (_ctx, _cache) => {
@@ -3436,76 +3259,6 @@
               vue.unref(state).showChangeDisplayType
                 ? (vue.openBlock(),
                   vue.createElementBlock("div", _hoisted_3$b, [
-                    // 站方 2026-11 起在 /settings 提供了多种楼中楼显示方式，
-                    // 脚本不再自行实现楼中楼，以下三个选项注释掉（保留「只看楼主」「V2原版」）。
-                    // vue.createElementVNode(
-                    //   "div",
-                    //   {
-                    //     class: vue.normalizeClass([
-                    //       "item",
-                    //       _ctx.displayType ===
-                    //         vue.unref(CommentDisplayType)
-                    //           .FloorInFloorNoCallUser && "active",
-                    //     ]),
-                    //     onClick:
-                    //       _cache[2] ||
-                    //       (_cache[2] = vue.withModifiers(
-                    //         ($event) =>
-                    //           changeOption(
-                    //             vue.unref(CommentDisplayType)
-                    //               .FloorInFloorNoCallUser,
-                    //           ),
-                    //         ["stop"],
-                    //       )),
-                    //   },
-                    //   "楼中楼 ",
-                    //   2,
-                    // ),
-                    // vue.createElementVNode(
-                    //   "div",
-                    //   {
-                    //     class: vue.normalizeClass([
-                    //       "item",
-                    //       _ctx.displayType ===
-                    //         vue.unref(CommentDisplayType).FloorInFloor &&
-                    //         "active",
-                    //     ]),
-                    //     onClick:
-                    //       _cache[3] ||
-                    //       (_cache[3] = vue.withModifiers(
-                    //         ($event) =>
-                    //           changeOption(
-                    //             vue.unref(CommentDisplayType).FloorInFloor,
-                    //           ),
-                    //         ["stop"],
-                    //       )),
-                    //   },
-                    //   "楼中楼(@) ",
-                    //   2,
-                    // ),
-                    // vue.createElementVNode(
-                    //   "div",
-                    //   {
-                    //     class: vue.normalizeClass([
-                    //       "item",
-                    //       _ctx.displayType ===
-                    //         vue.unref(CommentDisplayType).FloorInFloorNested &&
-                    //         "active",
-                    //     ]),
-                    //     onClick:
-                    //       _cache[4] ||
-                    //       (_cache[4] = vue.withModifiers(
-                    //         ($event) =>
-                    //           changeOption(
-                    //             vue.unref(CommentDisplayType)
-                    //               .FloorInFloorNested,
-                    //           ),
-                    //         ["stop"],
-                    //       )),
-                    //   },
-                    //   "冗余楼中楼 ",
-                    //   2,
-                    // ),
                     vue.createElementVNode(
                       "div",
                       {
@@ -6321,7 +6074,7 @@
         return this.tags[this.comment.username] ?? [];
       },
       context() {
-        return this.comment.replyUsers.length;
+        return (this.comment.replyUsers || []).length;
       },
     },
     methods: {
@@ -6329,7 +6082,7 @@
         eventBus.emit(CMD.JUMP, this.comment.floor);
       },
       showRelationReply() {
-        if (!this.comment.replyUsers.length) {
+        if (!(this.comment.replyUsers || []).length) {
           eventBus.emit(CMD.SHOW_MSG, {
             type: "warning",
             text: "该回复无上下文",
@@ -6337,7 +6090,7 @@
           return;
         }
         eventBus.emit(CMD.RELATION_REPLY, {
-          left: this.comment.replyUsers,
+          left: this.comment.replyUsers || [],
           right: this.comment.username,
           rightFloor: this.comment.floor,
         });
@@ -7674,177 +7427,6 @@
   const BaseHtmlRender = /* @__PURE__ */ _export_sfc(_sfc_main$b, [
     ["__scopeId", "data-v-6f61a860"],
   ]);
-  const _sfc_main$a = {
-    name: "TopSubComment",
-    components: { BaseHtmlRender, Author, PostEditor, Point, Icon },
-    inject: [
-      "post",
-      "postDetailWidth",
-      "show",
-      "isNight",
-      "isLogin",
-      "tags",
-      "config",
-    ],
-    props: {
-      modelValue: {
-        reply_content: "",
-      },
-      level: -1,
-    },
-    data() {
-      return {
-        expand: true,
-        edit: false,
-        replyInfo:
-          this.modelValue && this.modelValue.username
-            ? `@${this.modelValue.username} `
-            : "",
-        floor: this.modelValue ? this.modelValue.floor : "",
-      };
-    },
-    watch: {
-      show(e2) {
-        if (e2) {
-          this.edit = false;
-        }
-      },
-    },
-    computed: {
-      myTags() {
-        return this.tags[this.modelValue.username] ?? [];
-      },
-    },
-    methods: {
-      jump() {
-        eventBus.emit(CMD.JUMP, this.modelValue.floor);
-      },
-    },
-  };
-  const _hoisted_1$a = ["data-floor"];
-  const _hoisted_2$7 = { class: "right" };
-  const _hoisted_3$6 = { class: "simple-wrapper" };
-  function _sfc_render$5(_ctx, _cache, $props, $setup, $data, $options) {
-    const _component_Author = vue.resolveComponent("Author");
-    const _component_BaseHtmlRender = vue.resolveComponent("BaseHtmlRender");
-    const _component_PostEditor = vue.resolveComponent("PostEditor");
-    const _component_TopSubComment = vue.resolveComponent(
-      "TopSubComment",
-      true,
-    );
-    return (
-      vue.openBlock(),
-      vue.createElementBlock(
-        "div",
-        {
-          class: vue.normalizeClass([
-            "top-sub-comment",
-            $props.level === 1 && "top-sub-reply",
-          ]),
-          ref: "comment",
-          "data-floor": $data.floor,
-        },
-        [
-          _cache[3] ||
-            (_cache[3] = vue.createElementVNode(
-              "div",
-              { class: "left expand-line" },
-              null,
-              -1,
-            )),
-          vue.createElementVNode("div", _hoisted_2$7, [
-            vue.createVNode(
-              _component_Author,
-              {
-                modelValue: $data.expand,
-                "onUpdate:modelValue":
-                  _cache[0] ||
-                  (_cache[0] = ($event) => ($data.expand = $event)),
-                comment: $props.modelValue,
-                onReply:
-                  _cache[1] ||
-                  (_cache[1] = ($event) => ($data.edit = !$data.edit)),
-                type: "top",
-              },
-              null,
-              8,
-              ["modelValue", "comment"],
-            ),
-            vue.createVNode(
-              _component_BaseHtmlRender,
-              {
-                class: "top-reply_content reply_content",
-                html: $props.modelValue.hideCallUserReplyContent,
-              },
-              null,
-              8,
-              ["html"],
-            ),
-            $data.edit
-              ? (vue.openBlock(),
-                vue.createBlock(
-                  _component_PostEditor,
-                  {
-                    key: 0,
-                    onClose:
-                      _cache[2] ||
-                      (_cache[2] = ($event) => ($data.edit = false)),
-                    replyInfo:
-                      $data.replyInfo ||
-                      ($props.modelValue && $props.modelValue.username
-                        ? `@${$props.modelValue.username} `
-                        : ""),
-                    replyUser:
-                      ($props.modelValue &&
-                        ($props.modelValue.username ||
-                          ($props.modelValue.member &&
-                            $props.modelValue.member.username) ||
-                          $props.modelValue.author)) ||
-                      "",
-                    replyFloor:
-                      ($props.modelValue && $props.modelValue.floor) || "",
-                  },
-                  null,
-                  8,
-                  ["replyInfo", "replyUser", "replyFloor"],
-                ))
-              : vue.createCommentVNode("", true),
-            vue.createElementVNode("div", _hoisted_3$6, [
-              (vue.openBlock(true),
-              vue.createElementBlock(
-                vue.Fragment,
-                null,
-                vue.renderList($props.modelValue.children, (item, index) => {
-                  return (
-                    vue.openBlock(),
-                    vue.createBlock(
-                      _component_TopSubComment,
-                      {
-                        modelValue: $props.modelValue.children[index],
-                        "onUpdate:modelValue": ($event) =>
-                          ($props.modelValue.children[index] = $event),
-                        key: index,
-                      },
-                      null,
-                      8,
-                      ["modelValue", "onUpdate:modelValue"],
-                    )
-                  );
-                }),
-                128,
-              )),
-            ]),
-          ]),
-        ],
-        10,
-        _hoisted_1$a,
-      )
-    );
-  }
-  const TopSubComment = /* @__PURE__ */ _export_sfc(_sfc_main$a, [
-    ["render", _sfc_render$5],
-    ["__scopeId", "data-v-d3f8c94b"],
-  ]);
   const _sfc_main$9 = {
     name: "Comment",
     components: {
@@ -7853,7 +7435,6 @@
       PostEditor,
       Point,
       Icon,
-      TopSubComment,
     },
     inject: ["post", "postDetailWidth", "show", "isNight", "config"],
     props: {
@@ -7872,13 +7453,11 @@
         edit: false,
         ding: false,
         expand: true,
-        expandTopReply: true,
         expandWrong: false,
         replyInfo:
           this.modelValue && this.modelValue.username
             ? `@${this.modelValue.username} `
             : "",
-        cssStyle: null,
         floor: this.modelValue ? this.modelValue.floor : "",
       };
     },
@@ -7888,48 +7467,34 @@
           this.edit = false;
         }
       },
-      postDetailWidth(n2, o) {
-        this.checkIsTooLong(n2);
-      },
     },
     computed: {
       CommentDisplayType() {
         return CommentDisplayType;
       },
       myClass() {
+        let d = this.modelValue && this.modelValue.depth;
         return {
           isOp: this.modelValue.isOp,
           isSimple: this.config.viewType === "simple",
           ding: this.ding,
-          isLevelOne: this.type === "top" ? true : this.modelValue.level === 0,
+          isLevelOne: true,
+          "v2p-branch": this.type !== "top" && d >= 1,
           ["c_" + this.floor]: this.type !== "top",
         };
       },
-    },
-    mounted() {
-      this.checkIsTooLong(this.postDetailWidth);
+      // 树形缩进：按回复层级 depth 逐级缩进，并用左侧拐角连线指向父级（封顶避免深层溢出）
+      indentStyle() {
+        let d = this.modelValue && this.modelValue.depth;
+        if (!d || d < 1 || this.type === "top") return null;
+        let capped = Math.min(d, 6);
+        return {
+          marginLeft: capped * 2.6 + "rem",
+          "--v2p-fh-depth": capped,
+        };
+      },
     },
     methods: {
-      checkIsTooLong(postDetailWidth) {
-        if (postDetailWidth !== 0) {
-          let rect = this.$refs.comment.getBoundingClientRect();
-          let ban = postDetailWidth * 0.6;
-          if (
-            ban < rect.width &&
-            rect.width < ban + 25 &&
-            this.modelValue.children.length
-          ) {
-            this.expand = false;
-            let padding = 2;
-            this.cssStyle = {
-              padding: "1rem 0",
-              width: `calc(${postDetailWidth}px - ${padding}rem)`,
-              transform: `translateX(calc(${rect.width - postDetailWidth}px + ${padding}rem))`,
-              background: this.isNight ? "#18222d" : "white",
-            };
-          }
-        }
-      },
       //高亮一下
       showDing() {
         this.ding = true;
@@ -7953,9 +7518,6 @@
           },
         );
       },
-      toggle() {
-        this.expand = !this.expand;
-      },
       jump() {
         eventBus.emit(CMD.JUMP, this.modelValue.floor);
       },
@@ -7978,18 +7540,11 @@
     key: 0,
     class: "warning",
   };
-  const _hoisted_9$4 = { class: "simple-wrapper" };
-  const _hoisted_10$4 = {
-    key: 0,
-    class: "top-reply-wrap",
-  };
   function _sfc_render$4(_ctx, _cache, $props, $setup, $data, $options) {
     const _component_Author = vue.resolveComponent("Author");
     const _component_BaseHtmlRender = vue.resolveComponent("BaseHtmlRender");
     const _component_PostEditor = vue.resolveComponent("PostEditor");
     const _component_Icon = vue.resolveComponent("Icon");
-    const _component_TopSubComment = vue.resolveComponent("TopSubComment");
-    const _component_Comment = vue.resolveComponent("Comment", true);
     return (
       vue.openBlock(),
       vue.createElementBlock(
@@ -7998,6 +7553,7 @@
           class: vue.normalizeClass(["comment", $options.myClass]),
           ref: "comment",
           "data-floor": $data.floor,
+          style: vue.normalizeStyle($options.indentStyle),
         },
         [
           vue.createVNode(
@@ -8017,20 +7573,6 @@
             8,
             ["modelValue", "comment", "type", "onHide"],
           ),
-          $data.cssStyle && !$data.expand
-            ? (vue.openBlock(),
-              vue.createElementBlock(
-                "div",
-                {
-                  key: 0,
-                  class: "more ago",
-                  onClick:
-                    _cache[2] ||
-                    (_cache[2] = ($event) => ($data.expand = !$data.expand)),
-                },
-                " 由于嵌套回复层级太深，自动将后续回复隐藏 ",
-              ))
-            : vue.createCommentVNode("", true),
           $data.expand
             ? (vue.openBlock(),
               vue.createElementBlock(
@@ -8038,32 +7580,9 @@
                 {
                   key: 1,
                   class: "comment-content-w",
-                  style: vue.normalizeStyle($data.cssStyle),
                 },
                 [
-                  $data.cssStyle
-                    ? (vue.openBlock(),
-                      vue.createElementBlock(
-                        "div",
-                        {
-                          key: 0,
-                          class: "more ago",
-                          onClick:
-                            _cache[3] ||
-                            (_cache[3] = ($event) =>
-                              ($data.expand = !$data.expand)),
-                        },
-                        " 由于嵌套回复层级太深，自动将以下回复移至可见范围 ",
-                      ))
-                    : vue.createCommentVNode("", true),
                   vue.createElementVNode("div", _hoisted_2$6, [
-                    vue.createElementVNode("div", {
-                      class: "left expand-line",
-                      onClick:
-                        _cache[4] ||
-                        (_cache[4] = (...args) =>
-                          $options.toggle && $options.toggle(...args)),
-                    }),
                     vue.createElementVNode("div", _hoisted_3$5, [
                       vue.createElementVNode("div", _hoisted_4$5, [
                         $props.modelValue.isWrong
@@ -8226,10 +7745,8 @@
                               ],
                             ))
                           : vue.createCommentVNode("", true),
-                        [
-                          $options.CommentDisplayType.Like,
-                          $options.CommentDisplayType.FloorInFloorNoCallUser,
-                        ].includes($options.config.commentDisplayType) &&
+                        $options.CommentDisplayType.Like ===
+                          $options.config.commentDisplayType &&
                         $props.type !== "top"
                           ? (vue.openBlock(),
                             vue.createBlock(
@@ -8289,154 +7806,9 @@
                               ["replyInfo", "replyUser", "replyFloor"],
                             ))
                           : vue.createCommentVNode("", true),
-                        $props.type === "top" && $props.modelValue.replyCount
-                          ? (vue.openBlock(),
-                            vue.createElementBlock(
-                              "div",
-                              {
-                                key: 4,
-                                class: "reply-count",
-                                onClick:
-                                  _cache[7] ||
-                                  (_cache[7] = ($event) =>
-                                    ($data.expandTopReply =
-                                      !$data.expandTopReply)),
-                              },
-                              [
-                                _cache[11] ||
-                                  (_cache[11] = vue.createElementVNode(
-                                    "div",
-                                    { class: "gang" },
-                                    null,
-                                    -1,
-                                  )),
-                                vue.createElementVNode(
-                                  "span",
-                                  null,
-                                  " 共有" +
-                                    vue.toDisplayString(
-                                      $props.modelValue.replyCount,
-                                    ) +
-                                    " 条回复 ",
-                                  1,
-                                ),
-                                $data.expandTopReply
-                                  ? (vue.openBlock(),
-                                    vue.createBlock(_component_Icon, {
-                                      key: 0,
-                                      icon: "ep:arrow-up-bold",
-                                    }))
-                                  : (vue.openBlock(),
-                                    vue.createBlock(_component_Icon, {
-                                      key: 1,
-                                      icon: "ep:arrow-down-bold",
-                                    })),
-                              ],
-                            ))
-                          : vue.createCommentVNode("", true),
-                      ]),
-                      vue.createElementVNode("div", _hoisted_9$4, [
-                        $props.type === "top"
-                          ? (vue.openBlock(),
-                            vue.createElementBlock(
-                              vue.Fragment,
-                              { key: 0 },
-                              [
-                                $data.expandTopReply &&
-                                $props.modelValue.replyCount
-                                  ? (vue.openBlock(),
-                                    vue.createElementBlock(
-                                      "div",
-                                      _hoisted_10$4,
-                                      [
-                                        (vue.openBlock(true),
-                                        vue.createElementBlock(
-                                          vue.Fragment,
-                                          null,
-                                          vue.renderList(
-                                            $props.modelValue.children,
-                                            (item, index) => {
-                                              return (
-                                                vue.openBlock(),
-                                                vue.createBlock(
-                                                  _component_TopSubComment,
-                                                  {
-                                                    level: 1,
-                                                    modelValue:
-                                                      $props.modelValue
-                                                        .children[index],
-                                                    "onUpdate:modelValue": (
-                                                      $event,
-                                                    ) =>
-                                                      ($props.modelValue.children[
-                                                        index
-                                                      ] = $event),
-                                                    key: index,
-                                                  },
-                                                  null,
-                                                  8,
-                                                  [
-                                                    "modelValue",
-                                                    "onUpdate:modelValue",
-                                                  ],
-                                                )
-                                              );
-                                            },
-                                          ),
-                                          128,
-                                        )),
-                                      ],
-                                    ))
-                                  : vue.createCommentVNode("", true),
-                              ],
-                              64,
-                            ))
-                          : (vue.openBlock(true),
-                            vue.createElementBlock(
-                              vue.Fragment,
-                              { key: 1 },
-                              vue.renderList(
-                                $props.modelValue.children,
-                                (item, index) => {
-                                  return (
-                                    vue.openBlock(),
-                                    vue.createBlock(
-                                      _component_Comment,
-                                      {
-                                        modelValue:
-                                          $props.modelValue.children[index],
-                                        "onUpdate:modelValue": ($event) =>
-                                          ($props.modelValue.children[index] =
-                                            $event),
-                                        key: index,
-                                      },
-                                      null,
-                                      8,
-                                      ["modelValue", "onUpdate:modelValue"],
-                                    )
-                                  );
-                                },
-                              ),
-                              128,
-                            )),
                       ]),
                     ]),
                   ]),
-                  $data.cssStyle
-                    ? (vue.openBlock(),
-                      vue.createElementBlock(
-                        "div",
-                        {
-                          key: 1,
-                          class: "more ago",
-                          onClick:
-                            _cache[8] ||
-                            (_cache[8] = ($event) =>
-                              ($data.expand = !$data.expand)),
-                        },
-                        " 由于嵌套回复层级太深，自动将以上回复移至可见范围 ",
-                      ))
-                    : vue.createCommentVNode("", true),
                 ],
                 4,
               ))
@@ -9268,7 +8640,7 @@
           return false;
         },
       },
-      displayType: CommentDisplayType.FloorInFloorNoCallUser,
+      displayType: CommentDisplayType.V2exOrigin,
     },
     data() {
       return {
@@ -9356,66 +8728,35 @@
         return [];
       },
       replyList() {
-        if (
-          [
-            CommentDisplayType.FloorInFloor,
-            CommentDisplayType.FloorInFloorNoCallUser,
-          ].includes(this.displayType)
-        )
-          return this.post.nestedReplies;
+        // 楼中楼层级展示已交给站方，脚本只做平铺排序 / 筛选。
+        // 排序使用 createList 时的快照（sortThanks），感谢数实时增减不触发重排。
         if (this.displayType === CommentDisplayType.Like) {
-          // 递归获取整棵讨论分支中的最大赞数（避免神级子回复被埋没）
-          const getBranchMaxThanks = (item) => {
-            // 排序使用 createList 时的快照（sortThanks），感谢数实时增减不触发重排
-            let max = (item.sortThanks ?? item.thankCount) || 0;
-            if (item.children && item.children.length) {
-              for (let i = 0; i < item.children.length; i++) {
-                let childMax = getBranchMaxThanks(item.children[i]);
-                if (childMax > max) max = childMax;
-              }
-            }
-            return max;
-          };
-          // 递归获取整棵讨论分支的总获赞数
-          const getBranchTotalThanks = (item) => {
-            let total = (item.sortThanks ?? item.thankCount) || 0;
-            if (item.children && item.children.length) {
-              for (let i = 0; i < item.children.length; i++) {
-                total += getBranchTotalThanks(item.children[i]);
-              }
-            }
-            return total;
-          };
-          // 性能优化：使用浅拷贝替代深克隆，显著减少内存和耗时
-          return [...(this.post.nestedReplies || [])].sort((a, b) => {
-            let maxDiff = getBranchMaxThanks(b) - getBranchMaxThanks(a);
+          // 最热：按获赞数降序（平铺，不再按讨论分支加权）
+          return [...(this.post.replyList || [])].sort((a, b) => {
+            let maxDiff =
+              (b.sortThanks ?? b.thankCount) - (a.sortThanks ?? a.thankCount);
             if (maxDiff !== 0) return maxDiff;
-            let totalDiff = getBranchTotalThanks(b) - getBranchTotalThanks(a);
-            if (totalDiff !== 0) return totalDiff;
             return a.floor - b.floor;
           });
         }
         if (this.displayType === CommentDisplayType.New) {
           return [...(this.post.replyList || [])].reverse();
         }
-        if (this.displayType === CommentDisplayType.V2exOrigin)
-          return this.post.replyList;
-        if (this.displayType === CommentDisplayType.FloorInFloorNested)
-          return this.post.nestedRedundReplies;
         if (this.displayType === CommentDisplayType.OnlyOp)
-          return this.post.replyList.filter((v) => {
+          return (this.post.replyList || []).filter((v) => {
             var _a;
             return (
               v.username ===
               ((_a = this.post.member) == null ? void 0 : _a.username)
             );
           });
-        return [];
+        // V2exOrigin 及其它（含历史遗留值）一律回落站方原版列表
+        return this.post.replyList || [];
       },
       //关联回复
       relationReply() {
-        if (this.targetUser.left.length && this.targetUser.right) {
-          return this.post.replyList.filter((v) => {
+        if ((this.targetUser.left || []).length && this.targetUser.right) {
+          return (this.post.replyList || []).filter((v) => {
             if (
               this.targetUser.left
                 .concat(this.targetUser.right)
@@ -9426,7 +8767,7 @@
                   return true;
                 }
                 if (v.username === this.targetUser.right) {
-                  for (let i = 0; i < this.targetUser.left.length; i++) {
+                  for (let i = 0; i < (this.targetUser.left || []).length; i++) {
                     if (v.replyUsers.includes(this.targetUser.left[i])) {
                       return true;
                     }
@@ -9706,7 +9047,7 @@
         e2.preventDefault();
       },
       jump(floor) {
-        if (!this.post.replyList.length || !this.replyList.length) {
+        if (!(this.post.replyList || []).length || !(this.replyList || []).length) {
           eventBus.emit(CMD.SHOW_MSG, {
             type: "warning",
             text: "没有回复可跳转！",
@@ -9728,7 +9069,7 @@
           }
           if (floor > lastItem.floor) floor = lastItem.floor;
         }
-        if (floor > this.post.replyList.length) {
+        if (floor > (this.post.replyList || []).length) {
           eventBus.emit(CMD.SHOW_MSG, {
             type: "error",
             text: "没有找到对应回复！",
@@ -10339,7 +9680,7 @@
                       },
                     ),
                   ]),
-                  $options.post.topReplyList.length &&
+                  ($options.post.topReplyList || []).length &&
                   $options.config.showTopReply
                     ? (vue.openBlock(),
                       vue.createElementBlock("div", _hoisted_19, [
@@ -10421,7 +9762,7 @@
                       ]))
                     : vue.createCommentVNode("", true),
                   vue.createElementVNode("div", _hoisted_23, [
-                    $options.post.replyList.length || $props.loading
+                    ($options.post.replyList || []).length || $props.loading
                       ? (vue.openBlock(),
                         vue.createElementBlock("div", _hoisted_24, [
                           vue.createElementVNode("div", null, [
@@ -10485,7 +9826,7 @@
                               )),
                         ]))
                       : vue.createCommentVNode("", true),
-                    $options.replyList.length || $props.loading
+                    ($options.replyList || []).length || $props.loading
                       ? (vue.openBlock(),
                         vue.createElementBlock(
                           vue.Fragment,
@@ -10540,93 +9881,15 @@
                           64,
                         ))
                       : vue.createCommentVNode("", true),
+                    !(($options.replyList || []).length || $props.loading)
+                      ? (vue.openBlock(),
+                        vue.createElementBlock(
+                          "div",
+                          _hoisted_29,
+                          "目前尚无回复",
+                        ))
+                      : vue.createCommentVNode("", true),
                   ]),
-                  !($options.replyList.length || $props.loading)
-                    ? (vue.openBlock(),
-                      vue.createElementBlock(
-                        "div",
-                        _hoisted_29,
-                        "目前尚无回复",
-                      ))
-                    : vue.createCommentVNode("", true),
-                  $options.isLogin
-                    ? (vue.openBlock(),
-                      vue.createElementBlock(
-                        "div",
-                        {
-                          key: 2,
-                          class: vue.normalizeClass([
-                            "my-box",
-                            { sticky: $data.isSticky },
-                          ]),
-                          ref: "replyBox",
-                        },
-                        [
-                          vue.createElementVNode("div", _hoisted_30, [
-                            _cache[42] ||
-                              (_cache[42] = vue.createElementVNode(
-                                "span",
-                                null,
-                                "添加一条新回复",
-                                -1,
-                              )),
-                            vue.createElementVNode("div", _hoisted_31, [
-                              $data.isSticky
-                                ? (vue.openBlock(),
-                                  vue.createElementBlock(
-                                    "a",
-                                    {
-                                      key: 0,
-                                      style: { "margin-right": "2rem" },
-                                      onClick:
-                                        _cache[4] ||
-                                        (_cache[4] = vue.withModifiers(
-                                          ($event) => ($data.isSticky = false),
-                                          ["stop"],
-                                        )),
-                                    },
-                                    "取消回复框停靠",
-                                  ))
-                                : vue.createCommentVNode("", true),
-                              vue.createElementVNode(
-                                "a",
-                                {
-                                  onClick:
-                                    _cache[5] ||
-                                    (_cache[5] = vue.withModifiers(
-                                      (...args) =>
-                                        $options.scrollTop &&
-                                        $options.scrollTop(...args),
-                                      ["stop"],
-                                    )),
-                                },
-                                "回到顶部",
-                              ),
-                            ]),
-                          ]),
-                          vue.createElementVNode("div", _hoisted_32, [
-                            vue.createVNode(
-                              _component_PostEditor,
-                              {
-                                onClose: $options.goBottom,
-                                ref: "post-editor",
-                                useType: "reply-post",
-                                onClick:
-                                  _cache[6] ||
-                                  (_cache[6] = vue.withModifiers(
-                                    ($event) => ($data.isSticky = true),
-                                    ["stop"],
-                                  )),
-                              },
-                              null,
-                              8,
-                              ["onClose"],
-                            ),
-                          ]),
-                        ],
-                        2,
-                      ))
-                    : vue.createCommentVNode("", true),
                 ],
                 4,
               ),
@@ -12450,7 +11713,9 @@
         if (type === "postContent") {
           this.current = Object.assign(this.current, value);
           this.current.inList = true;
-          if (this.config.autoOpenDetail) {
+          // 独立帖子页（/t/）：不再接管，交还站方原样展示（楼中楼/树形/连线等站方样式生效）
+          // 仅在列表/节点页打开浮层时才调用 showPost 隐藏站方 box
+          if (this.config.autoOpenDetail && this.pageType !== PageType.Post) {
             this.showPost();
           }
         }
@@ -12461,12 +11726,10 @@
         }
       },
       regenerateReplyList() {
-        if (this.current.replyList.length) {
+        if ((this.current.replyList || []).length) {
           functions.createList(this.current, this.current.replyList);
         } else {
           this.current.replyCount = 0;
-          this.current.nestedReplies = [];
-          this.current.nestedRedundReplies = [];
         }
         this.syncCurrentToList();
       },
@@ -13034,44 +12297,7 @@
                         ),
                       ]))
                     : vue.createCommentVNode("", true),
-                  $options.isPost && !$data.show
-                    ? (vue.openBlock(),
-                      vue.createElementBlock("div", _hoisted_11, [
-                        $data.loading
-                          ? (vue.openBlock(),
-                            vue.createElementBlock("div", _hoisted_12, [
-                              vue.createVNode(_component_BaseLoading),
-                            ]))
-                          : (vue.openBlock(),
-                            vue.createElementBlock("div", _hoisted_13, [
-                              _cache[17] ||
-                                (_cache[17] = vue.createElementVNode(
-                                  "span",
-                                  null,
-                                  "楼中楼解析完成",
-                                  -1,
-                                )),
-                              vue.createVNode(
-                                _component_BaseButton,
-                                {
-                                  size: "small",
-                                  onClick: $options.showPost,
-                                },
-                                {
-                                  default: vue.withCtx(() => [
-                                    ...(_cache[16] ||
-                                      (_cache[16] = [
-                                        vue.createTextVNode("点击显示", -1),
-                                      ])),
-                                  ]),
-                                  _: 1,
-                                },
-                                8,
-                                ["onClick"],
-                              ),
-                            ])),
-                      ]))
-                    : vue.createCommentVNode("", true),
+                    vue.createCommentVNode("", true),
                 ],
                 64,
               ))
@@ -13469,6 +12695,11 @@
           }
           item.replyUsers = users;
           item.replyFloor = floor;
+          // 站方「楼中楼/树形缩进」等模式会在 cell 上标 data-depth（服务端真实层级）。
+          // 这比靠 @user + #楼层 文本推断可靠得多；没有则为 -1，后续回退到文本推断。
+          let rawDepth = node.getAttribute && node.getAttribute("data-depth");
+          item.dataDepth =
+            rawDepth != null && rawDepth !== "" ? Number(rawDepth) : -1;
           let ago = node.querySelector(".ago");
           item.date = ago ? ago.textContent : "";
           let userNode = node.querySelector("strong a");
@@ -13507,7 +12738,7 @@
         });
         return replyList;
       },
-      //解析回复内容，解析出@用户，回复楼层。用于后续生成嵌套楼层
+      //解析回复内容，解析出@用户与所回复楼层，用于「上下文」与楼层直达
       parseReplyContent(str) {
         if (!str) return { users: [], floor: -1 };
         let users = [];
@@ -13763,8 +12994,6 @@
         --color-sp-btn-bg: var(--v2p-color-button-background);
         --color-editor-toolbar: var(--v2p-color-bg-block);
         --color-call-list-bg: var(--v2p-color-bg-content);
-        --color-top-reply-wrap-bg: var(--v2p-color-bg-reply);
-        --color-top-reply-wrap-line: var(--v2p-color-border);
 
         /* 文本分级 → --v2p-* */
         --color-font-pure: var(--v2p-color-main-800);
@@ -14248,7 +13477,7 @@
         color: var(--v2-primary-hover);
       }
 
-      /* ---------- 5. 楼中楼回复树与评论体验 (Nested Comments) ---------- */
+      /* ---------- 5. 回复列表与评论体验 (Comments) ---------- */
       .comment {
         transition: background-color 0.18s ease;
       }
@@ -14261,40 +13490,6 @@
       }
       html.dark .comment:hover, .Night .comment:hover {
         background-color: rgba(255, 255, 255, 0.02);
-      }
-
-      /* 楼中楼垂直缩进引导线 (清晰加深对比、显式分层、交互微光) */
-      .comment .comment-content .expand-line,
-      .top-sub-comment .expand-line {
-        position: relative !important;
-      }
-      .comment .comment-content .expand-line:after,
-      .top-sub-comment .expand-line:after,
-      .top-sub-comment.top-sub-reply > .expand-line:after {
-        display: block !important;
-        position: absolute !important;
-        left: 50% !important;
-        top: 0 !important;
-        content: " " !important;
-        height: 100% !important;
-        width: 0 !important;
-        border-right: 2px solid rgba(71, 85, 105, 0.38) !important;
-        border-radius: 1px !important;
-        transition: border-color 0.2s ease, box-shadow 0.2s ease, border-width 0.2s ease !important;
-      }
-      html.dark .comment .comment-content .expand-line:after,
-      html.dark .top-sub-comment .expand-line:after,
-      html.dark .top-sub-comment.top-sub-reply > .expand-line:after,
-      .Night .comment .comment-content .expand-line:after,
-      .Night .top-sub-comment .expand-line:after,
-      .Night .top-sub-comment.top-sub-reply > .expand-line:after {
-        border-right-color: rgba(255, 255, 255, 0.28) !important;
-      }
-      .comment .comment-content .expand-line:hover:after,
-      .top-sub-comment .expand-line:hover:after {
-        border-right-color: var(--v2-primary) !important;
-        border-right-width: 2.5px !important;
-        box-shadow: 0 0 8px var(--v2-primary-glow) !important;
       }
 
       /* 楼层标识药丸 */
@@ -14343,21 +13538,6 @@
       }
       .username:hover {
         color: var(--v2-primary) !important;
-      }
-
-      /* 高赞置顶评论区 (Top Replies) 现代卡片设计与深色分层引导线 */
-      .top-reply-wrap {
-        background: var(--color-top-reply-wrap-bg) !important;
-        border: 1px solid var(--color-top-reply-wrap-line) !important;
-        border-left: 3.5px solid rgba(71, 85, 105, 0.42) !important;
-        border-radius: 0 10px 10px 0 !important;
-        padding: 1rem 1.4rem !important;
-        margin: 0.8rem 0 1rem 1.2rem !important;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.03) !important;
-      }
-      html.dark .top-reply-wrap,
-      .Night .top-reply-wrap {
-        border-left-color: rgba(255, 255, 255, 0.3) !important;
       }
 
       /* 评论操作栏 (Toolbar) 胶囊交互按钮 */
@@ -14886,7 +14066,7 @@
         transition-timing-function: ease;
       }
       .top-reply-parent-context:hover {
-        background: var(--color-top-reply-wrap-line, #e2e8f0);
+        background: var(--v2p-color-border, #e2e8f0);
         color: var(--color-font-pure, #0f172a);
       }
       .top-reply-parent-context .jump-tag {
@@ -16892,7 +16072,7 @@
       const loginName = window.user && window.user.username;
       if (!loginName) return;
       document
-        .querySelectorAll("#app .comment, #app .top-sub-comment")
+        .querySelectorAll("#app .comment")
         .forEach((comment) => {
           const usernameEl = comment.querySelector("a.username");
           if (!usernameEl) return;
@@ -17020,7 +16200,7 @@
     }
 
     function findPreviousReplyFloor(comment, username) {
-      // 楼中楼会改变 DOM 顺序，这里按楼层号找当前回复之前最近的一条同用户回复
+      // 按楼层号找当前回复之前最近的一条同用户回复
       const currentFloor = Number(comment.dataset.floor) || 0;
       let result = 0;
       document.querySelectorAll("#app .comment[data-floor]").forEach((item) => {
@@ -17093,7 +16273,7 @@
           );
           if (!link) return;
           if (e2.ctrlKey || e2.metaKey || e2.shiftKey || e2.altKey) return;
-          // 楼中楼 / 高赞副本取最近的 data-floor 节点，避免取到父级楼层
+          // 高赞副本取最近的 data-floor 节点，避免取到父级楼层
           const comment = link.closest("[data-floor]");
           if (!comment) return;
           const username = link.textContent.trim().replace(/^@/, "");
@@ -18057,7 +17237,7 @@
             functions.cbChecker({ type: "syncData" });
             functions.cbChecker({
               type: "warningNotice",
-              value: "由于回复数量较多，脚本已停止解析楼中楼",
+              value: "由于回复数量较多，脚本已暂停接管本页",
             });
             return;
           }
@@ -18222,7 +17402,7 @@
       if (window.location.search.includes("script=1")) {
         functions.cbChecker({
           type: "warningNotice",
-          value: "由于回复数量较多，已为您单独打开此主题并停止解析楼中楼",
+          value: "由于回复数量较多，已为您单独打开此主题并暂停接管",
         });
       }
     }

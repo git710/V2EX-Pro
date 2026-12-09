@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         V2EX Pro - H5
 // @namespace    https://github.com/git710/V2EX-Pro
-// @version      1.0.7
+// @version      1.0.8
 // @description  V2EX 网页增强脚本（移动端 H5）：四套主题、回复定位与预览、楼层直达、用户标签、高赞回复、表情回复、整页 Base64 解析、节点导航自定义、WebDAV 配置同步、自动签到。须与「V2EX Pro - H5 style」样式脚本一同启用。
 // @description:zh-CN  V2EX 网页增强脚本（移动端 H5）：四套主题、回复定位与预览、楼层直达、用户标签、高赞回复、表情回复、整页 Base64 解析、节点导航自定义、WebDAV 配置同步、自动签到。须与「V2EX Pro - H5 style」样式脚本一同启用。
 // @author       git710
@@ -1248,10 +1248,6 @@ var init_constants = __esm({
         hideReplyTime: true,
         hideRefName: true,
         showImgInPage: true,
-      },
-      nestedReply: {
-        display: "indent",
-        multipleInsideOne: "nested",
       },
       topReply: {
         enabled: true,
@@ -3882,13 +3878,8 @@ function placeReplyCells(cells) {
   }
 }
 
-// 注：v2p-indent 是脚本旧楼中楼留下的缩进类，现在站方接管层级后不会再有元素带它；
-// 这里保留读出/写回是为了兼容用户浏览器里可能残留的旧快照，不影响新页面。
 function flattenReplyCells() {
   if (!replyViewState) return;
-  replyViewState.flatCells.forEach((cell) =>
-    cell.classList.remove("v2p-indent"),
-  );
   placeReplyCells(replyViewState.flatCells);
 }
 
@@ -3898,7 +3889,6 @@ function captureReplyViewDefaultLayout() {
     cell,
     parent: cell.parentNode,
     next: cell.nextSibling,
-    indent: cell.classList.contains("v2p-indent"),
   }));
 }
 
@@ -3907,14 +3897,13 @@ function restoreReplyViewDefaultLayout() {
   const { snapshot, flatCells, commentBox } = replyViewState;
   // 反向恢复，避免 next 兄弟节点自己也被移动时找不到锚点
   for (let i = snapshot.length - 1; i >= 0; i--) {
-    const { cell, parent, next, indent } = snapshot[i];
+    const { cell, parent, next } = snapshot[i];
     const targetParent = parent && parent.isConnected ? parent : commentBox;
     if (next && next.parentNode === targetParent) {
       targetParent.insertBefore(cell, next);
     } else {
       targetParent.appendChild(cell);
     }
-    cell.classList.toggle("v2p-indent", indent);
   }
   flatCells.forEach((cell) => cell.classList.remove("v2p-reply-hidden"));
 }
@@ -6191,123 +6180,6 @@ function attachTopReplyParent(item, replyList) {
   }
   return item;
 }
-// 找出某条回复下的子回复树，同时把讨论数 replyCount 回填到候选池
-function findTopReplyChildren(item, endList, all, topReplyList) {
-  const attach = (child, childEndList, parent) => {
-    child.level = parent.level + 1;
-    const rIndex = all.findIndex((v) => v.floor === child.floor);
-    if (rIndex > -1) {
-      all[rIndex].isUse = true;
-    }
-    parent.children.push(
-      findTopReplyChildren(child, childEndList, all, topReplyList),
-    );
-  };
-  item.children = [];
-  const floorReplyList = [];
-  for (let i = 0; i < endList.length; i++) {
-    const currentItem = endList[i];
-    if (currentItem.isUse) continue;
-    if (currentItem.replyFloor === item.floor) {
-      if (
-        currentItem.replyUsers.length === 1 &&
-        currentItem.replyUsers[0] === item.username
-      ) {
-        currentItem.isUse = true;
-        floorReplyList.push({
-          endList: endList.slice(i + 1),
-          currentItem,
-        });
-      } else {
-        currentItem.isWrong = true;
-      }
-    }
-  }
-  floorReplyList.reverse().forEach(({ currentItem, endList: childEndList }) => {
-    attach(currentItem, childEndList, item);
-  });
-  const nextMeIndex = endList.findIndex((v) => {
-    return (
-      v.username === item.username &&
-      (v.replyUsers == null ? void 0 : v.replyUsers[0]) !== item.username
-    );
-  });
-  const findList = nextMeIndex > -1 ? endList.slice(0, nextMeIndex) : endList;
-  for (let i = 0; i < findList.length; i++) {
-    const currentItem = findList[i];
-    if (currentItem.isUse) continue;
-    if (currentItem.replyUsers.length === 1) {
-      if (currentItem.replyFloor !== -1) {
-        if (
-          (all[currentItem.replyFloor - 1] == null
-            ? void 0
-            : all[currentItem.replyFloor - 1].username) ===
-          currentItem.replyUsers[0]
-        ) {
-          continue;
-        }
-      }
-      const childEndList = endList.slice(i + 1);
-      if (currentItem.username === item.username) {
-        if (currentItem.replyUsers[0] === item.username) {
-          attach(currentItem, childEndList, item);
-        }
-        break;
-      } else if (currentItem.replyUsers[0] === item.username) {
-        attach(currentItem, childEndList, item);
-      }
-    } else if (currentItem.username === item.username) {
-      break;
-    }
-  }
-  item.children = item.children.sort((a, b) => a.floor - b.floor);
-  item.replyCount = item.children.reduce((a, b) => {
-    return a + (b.children.length ? b.replyCount + 1 : 1);
-  }, 0);
-  const rIndex = topReplyList.findIndex((v) => v.floor === item.floor);
-  if (rIndex > -1) {
-    topReplyList[rIndex].children = item.children;
-    topReplyList[rIndex].replyCount = item.replyCount;
-  }
-  return item;
-}
-// 生成嵌套回复树（只用于取讨论数，不改动页面里已有的楼中楼结构）
-function createTopReplyNestedList(allList = [], topReplyList = []) {
-  if (!allList.length) return [];
-  const nestedList = [];
-  allList.forEach((item, index) => {
-    const startList = allList.slice(0, index);
-    const startReplyUsers = Array.from(
-      new Set(startList.map((v) => v.username)),
-    );
-    const endList = allList.slice(index + 1);
-    if (index === 0) {
-      nestedList.push(
-        findTopReplyChildren(item, endList, allList, topReplyList),
-      );
-    } else if (!item.isUse) {
-      let isOneLevelReply = false;
-      if (item.replyUsers.length) {
-        if (item.replyUsers.length > 1) {
-          isOneLevelReply = true;
-        } else {
-          isOneLevelReply = !startReplyUsers.find(
-            (v) => v === item.replyUsers[0],
-          );
-        }
-      } else {
-        isOneLevelReply = true;
-      }
-      if (isOneLevelReply) {
-        item.level = 0;
-        nestedList.push(
-          findTopReplyChildren(item, endList, allList, topReplyList),
-        );
-      }
-    }
-  });
-  return nestedList;
-}
 function toTopReplyItems(commentDataList, page) {
   return commentDataList.map((data) => ({
     id: data.id,
@@ -6528,29 +6400,16 @@ async function collectTopicReplies({ options, commentDataList }) {
   };
 }
 function pickTopReplies(replyList, minLikeCount, maxTopCount) {
-  // 过滤满足门槛且有质量的回复；排序基于快照，避免后续嵌套计算污染候选
+  // 楼中楼层级已交给站方，这里只挑高赞回复平铺展示（不再构建嵌套树 / 讨论数加权）
   const candidates = replyList
     .filter(
       (v) => v.thankCount >= minLikeCount && isQualityTopReply(v, minLikeCount),
     )
-    .map((v) => ({ ...v }));
+    .map((v) => ({ ...v, children: [], replyCount: 0 }));
   candidates.forEach((item) => attachTopReplyParent(item, replyList));
+  // 获赞数降序 -> 楼层先发者优先
   candidates.sort((a, b) => b.thankCount - a.thankCount || a.floor - b.floor);
-  // 预选出候选池（扩大池子，为嵌套计算后的讨论数加权预留空间）
-  const candidatePool = candidates.slice(0, Math.max(maxTopCount * 3, 15));
-  createTopReplyNestedList(
-    replyList.map((v) => ({ ...v })),
-    candidatePool,
-  );
-  // 获赞数降序 -> 子回复讨论数降序 -> 楼层先发者优先
-  candidatePool.sort((a, b) => {
-    const diff = b.thankCount - a.thankCount;
-    if (diff !== 0) return diff;
-    const replyDiff = (b.replyCount || 0) - (a.replyCount || 0);
-    if (replyDiff !== 0) return replyDiff;
-    return a.floor - b.floor;
-  });
-  return candidatePool.slice(0, maxTopCount);
+  return candidates.slice(0, maxTopCount);
 }
 function jumpToCommentCell(id, page) {
   const cellDom = document.getElementById(id);
@@ -6568,10 +6427,10 @@ function jumpToCommentCell(id, page) {
     cellDom.classList.remove("v2p-top-reply-flash");
   }, 1600);
 }
-function buildTopReplyNode(item, level = 0) {
+function buildTopReplyNode(item) {
   const memberLink = String(item.memberLink ?? `/member/${item.username}`);
   const $item = $(`
-    <div class="v2p-top-reply-item${level > 0 ? " v2p-top-reply-child" : ""}" data-id="${item.id}" data-page="${item.page}" style="--v2p-top-reply-level: ${level}">
+    <div class="v2p-top-reply-item" data-id="${item.id}" data-page="${item.page}">
       <div class="v2p-top-reply-meta">
         <a class="v2p-top-reply-floor" href="#${item.id}">#${item.floor}</a>
         <a class="v2p-top-reply-member" href="${escapeHTML(memberLink)}">${escapeHTML(item.username)}</a>
@@ -6602,9 +6461,6 @@ function buildTopReplyNode(item, level = 0) {
       ),
     );
   }
-  (item.children || []).forEach((child) => {
-    $item.append(buildTopReplyNode(child, level + 1));
-  });
   return $item;
 }
 // 原楼层与高赞回复副本共用同一套感谢逻辑：成功后就地同步赞数，不重排列表
@@ -6727,7 +6583,7 @@ async function handleTopReplies({ options, commentDataList }) {
   }
   const $list = $box.find(".v2p-top-reply-list");
   topReplyList.forEach((item) => {
-    $list.append(buildTopReplyNode(item, 0));
+    $list.append(buildTopReplyNode(item));
   });
   $box.find(".v2p-top-reply-header").on("click", () => {
     const collapsed = $box
@@ -7435,22 +7291,6 @@ const OPTION_SETTING_GROUPS = [
       },
     ],
   },
-  // 站方 2026-11 起 H5 端已自带楼中楼（data-depth 层级 + 连线绘制），
-  // 脚本这套「缩进/平铺」开关已无意义，暂时停用。代码保留，后续如需恢复可解注释。
-  // {
-  //   title: "楼中楼",
-  //   items: [
-  //     {
-  //       path: "nestedReply.display",
-  //       label: "回复展示方式",
-  //       type: "select",
-  //       options: [
-  //         ["indent", "缩进"],
-  //         ["off", "平铺"],
-  //       ],
-  //     },
-  //   ],
-  // },
 ];
 const OPTION_SETTING_ITEMS = OPTION_SETTING_GROUPS.flatMap(
   (group) => group.items,
