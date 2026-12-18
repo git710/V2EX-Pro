@@ -43,6 +43,25 @@ if (typeof GM_addStyle === "undefined") {
   };
 }
 
+const v2pStyleStorage = {
+  localGet(key, fallback = null) {
+    try {
+      const value = window.localStorage.getItem(key);
+      return value == null ? fallback : value;
+    } catch {
+      return fallback;
+    }
+  },
+  localSet(key, value) {
+    try {
+      window.localStorage.setItem(key, value);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+};
+
 // 尽早执行：防闪烁 + 自动同步原生主题
 (function () {
   const docEl = document.documentElement;
@@ -76,7 +95,7 @@ if (typeof GM_addStyle === "undefined") {
   }
 
   // 2. 读取用户上次的设置；未设置时默认使用水色 (aqua)
-  let currentMode = localStorage.getItem(STORAGE_KEY) || "aqua";
+  let currentMode = v2pStyleStorage.localGet(STORAGE_KEY) || "aqua";
 
   // [Fast Path] 1. 立即注入主题类 & 关键 CSS (背景色 + 隐藏 body)
   // 统一各主题背景色
@@ -125,7 +144,7 @@ if (typeof GM_addStyle === "undefined") {
   };
 
   const getResolvedMode = () => {
-    let mode = localStorage.getItem(STORAGE_KEY) || "auto";
+    let mode = v2pStyleStorage.localGet(STORAGE_KEY) || "auto";
     if (mode === "auto") {
       mode =
         window.matchMedia &&
@@ -4831,6 +4850,36 @@ html.v2p-theme-dark-default #node_sidebar a,
     max-width:1000px;
     align-items: center;
     }
+.v2p-mobile #site-header {
+    width: 100% !important;
+    max-width: 100% !important;
+    padding-left: max(10px, env(safe-area-inset-left, 0px)) !important;
+    padding-right: max(10px, env(safe-area-inset-right, 0px)) !important;
+}
+.v2p-mobile #site-header-logo {
+    flex: 0 1 auto !important;
+    min-width: 0 !important;
+}
+.v2p-mobile body #search-container,
+.v2p-mobile #search-container {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    width: auto !important;
+    margin: 0 8px !important;
+}
+.v2p-mobile #search-container input {
+    width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
+}
+.v2p-mobile #site-header-menu {
+    flex: 0 0 auto !important;
+    min-width: 34px !important;
+    margin: 0 !important;
+}
+.v2p-mobile #site-header-menu #menu-entry {
+    flex: 0 0 auto !important;
+}
 .v2p-mobile .box {
     border-radius: 0 !important;
     padding:5px 15px !important;
@@ -5718,7 +5767,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
   function getSavedMode() {
     if (currentMode && THEME_MODES.includes(currentMode)) return currentMode;
 
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = v2pStyleStorage.localGet(STORAGE_KEY);
     if (THEME_MODES.includes(raw)) {
       currentMode = raw;
       return raw;
@@ -5727,7 +5776,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
     // 本地没有记录时，默认使用水色 (aqua)
     currentMode = "aqua";
     try {
-      localStorage.setItem(STORAGE_KEY, currentMode);
+      v2pStyleStorage.localSet(STORAGE_KEY, currentMode);
     } catch (e) {}
     return currentMode;
   }
@@ -5867,7 +5916,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
     if (!THEME_MODES.includes(next)) return;
     currentMode = next;
     try {
-      localStorage.setItem(STORAGE_KEY, next);
+      v2pStyleStorage.localSet(STORAGE_KEY, next);
     } catch (e) {}
 
     const dark = ensureThemeOnBothElements(next);
@@ -6315,7 +6364,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 
     // 恢复滚动位置或居中当前 tab
     const restoreOrCenter = () => {
-      const saved = localStorage.getItem(fullKey);
+      const saved = v2pStyleStorage.localGet(fullKey);
 
       if (saved != null) {
         const val = Number(saved);
@@ -6352,7 +6401,7 @@ a:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visib
 
         (window.requestAnimationFrame || setTimeout)(() => {
           ticking = false;
-          localStorage.setItem(fullKey, String(tabs.scrollLeft));
+          v2pStyleStorage.localSet(fullKey, String(tabs.scrollLeft));
         }, 16);
       },
       { passive: true },

@@ -50,6 +50,14 @@ if (typeof GM_addStyle === "undefined") {
 (function () {
   var docEl = document.documentElement;
   var STORAGE_KEY = "user_preferred_theme_mode";
+  var readStorage = function (key, fallback) {
+    try {
+      var value = window.localStorage.getItem(key);
+      return value == null ? fallback : value;
+    } catch (e) {
+      return fallback;
+    }
+  };
 
   // 统一各主题初始背景色（防闪烁，与 H5 主题 token 的 background 值一致）
   var THEME_BG_MAP = {
@@ -60,7 +68,7 @@ if (typeof GM_addStyle === "undefined") {
   };
 
   // 读取用户上次的设置；未设置时默认使用水色 (aqua)
-  var currentMode = localStorage.getItem(STORAGE_KEY) || "aqua";
+  var currentMode = readStorage(STORAGE_KEY, "aqua");
   var effectiveMode = currentMode;
   if (currentMode === "auto") {
     effectiveMode =
@@ -87,12 +95,10 @@ if (typeof GM_addStyle === "undefined") {
   docEl.style.backgroundColor = initBg;
 
   // 隐私模式预置类（防闪烁）：若配置开启，在 document-start 先行打标
-  try {
-    var rawCfg = localStorage.getItem("v2ex-config");
-    if (rawCfg && rawCfg.includes('"privacyMode":true')) {
-      docEl.classList.add("v2p-privacy-mode");
-    }
-  } catch (e) {}
+  var rawCfg = readStorage("v2ex-config", "");
+  if (rawCfg && rawCfg.includes('"privacyMode":true')) {
+    docEl.classList.add("v2p-privacy-mode");
+  }
 
   // --- theme-color 同步（自 v2ex-H5 移植，浏览器标题栏颜色随主题） ---
   var getModeFromClass = function () {
@@ -104,7 +110,7 @@ if (typeof GM_addStyle === "undefined") {
   };
 
   var getResolvedMode = function () {
-    var mode = localStorage.getItem(STORAGE_KEY) || "aqua";
+    var mode = readStorage(STORAGE_KEY, "aqua");
     if (mode === "auto") {
       mode =
         window.matchMedia &&
@@ -3300,7 +3306,7 @@ img[data-v-d39217d8] {
   color: var(--color-danger);
 }
 
-.owner {
+.owner:not(.badge) {
   display: inline-block;
   background-color: transparent;
   color: #059669;
@@ -3313,7 +3319,7 @@ img[data-v-d39217d8] {
   margin-right: 1rem;
 }
 
-.mod {
+.mod:not(.badge) {
   display: inline-block;
   background-color: #34d399;
   color: #fff;
@@ -4043,7 +4049,7 @@ body :is(.topic_content, .reply_content) a[href^="http"]:hover {
   color: var(--v2-font-pure) !important;
 }
 
-.owner,
+.owner:not(.badge),
 .owner[data-v-e7c0fbef],
 .owner[data-v-6f61a860],
 .owner[data-v-d39217d8],
@@ -4057,7 +4063,7 @@ body :is(.topic_content, .reply_content) a[href^="http"]:hover {
   font-weight: 500 !important;
 }
 
-.mod,
+.mod:not(.badge),
 .mod[data-v-e7c0fbef],
 .mod[data-v-6f61a860],
 .mod[data-v-d39217d8],

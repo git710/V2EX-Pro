@@ -52,6 +52,71 @@
     lastError: null,
   };
 
+  const v2pH5Storage = {
+    localGet(key, fallback = null) {
+      try {
+        const value = window.localStorage.getItem(key);
+        return value == null ? fallback : value;
+      } catch {
+        return fallback;
+      }
+    },
+    localSet(key, value) {
+      try {
+        window.localStorage.setItem(key, value);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    localRemove(key) {
+      try {
+        window.localStorage.removeItem(key);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sessionGet(key, fallback = null) {
+      try {
+        const value = window.sessionStorage.getItem(key);
+        return value == null ? fallback : value;
+      } catch {
+        return fallback;
+      }
+    },
+    sessionKey(index) {
+      try {
+        return window.sessionStorage.key(index);
+      } catch {
+        return null;
+      }
+    },
+    sessionLength() {
+      try {
+        return window.sessionStorage.length;
+      } catch {
+        return 0;
+      }
+    },
+    sessionSet(key, value) {
+      try {
+        window.sessionStorage.setItem(key, value);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sessionRemove(key) {
+      try {
+        window.sessionStorage.removeItem(key);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+
   function normalizeStorageKeys(keys) {
     if (keys == null) return [];
     if (Array.isArray(keys)) return keys;
@@ -77,6 +142,74 @@
         onerror: (error) => reject(error),
         ontimeout: () => reject(new Error("Request timed out")),
       });
+    });
+  }
+
+  function getChromeStorageValues(keys) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        const error =
+          runtimeState.lastError ||
+          (window.chrome.runtime && window.chrome.runtime.lastError);
+        if (error) {
+          reject(new Error(error.message || String(error)));
+        } else {
+          resolve(result || {});
+        }
+      };
+      try {
+        window.chrome.storage.local.get(keys, finish);
+      } catch (error) {
+        reject(error);
+      }
+    });
+  }
+
+  function setChromeStorageValues(items) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        const error =
+          runtimeState.lastError ||
+          (window.chrome.runtime && window.chrome.runtime.lastError);
+        if (error) {
+          reject(new Error(error.message || String(error)));
+        } else {
+          resolve();
+        }
+      };
+      try {
+        window.chrome.storage.local.set(items, finish);
+      } catch (error) {
+        reject(error);
+      }
+    });
+  }
+
+  function sendRuntimeMessage(message) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      try {
+        window.chrome.runtime.sendMessage(message, (result) => {
+          if (settled) return;
+          settled = true;
+          const error =
+            runtimeState.lastError ||
+            (window.chrome.runtime && window.chrome.runtime.lastError);
+          if (error) {
+            reject(new Error(error.message || String(error)));
+          } else {
+            resolve(result);
+          }
+        });
+      } catch (error) {
+        reject(error);
+      }
     });
   }
 
@@ -268,9 +401,9 @@
      */
     getLocalData() {
       const navConfig = null; // Will be handled by chrome.storage logic
-      const themeMode = localStorage.getItem("user_preferred_theme_mode");
-      const sidebarOrder = localStorage.getItem("v2p_sidebar_order");
-      const navCollapsed = localStorage.getItem("v2p_nav_collapsed");
+      const themeMode = v2pH5Storage.localGet("user_preferred_theme_mode");
+      const sidebarOrder = v2pH5Storage.localGet("v2p_sidebar_order");
+      const navCollapsed = v2pH5Storage.localGet("v2p_nav_collapsed");
 
       return {
         themeMode,
@@ -285,84 +418,76 @@
       if (!config) throw new Error("未配置 WebDAV");
 
       const localData = this.getLocalData();
-      const storageData = await new Promise((r) =>
-        chrome.storage.local.get(["v2p_nav_config", "options"], (res) =>
-          r(res || {}),
-        ),
-      );
+      const storageData = await getChromeStorageValues([
+        "v2p_nav_config",
+        "options",
+      ]);
       localData.navConfig = storageData["v2p_nav_config"];
       localData.options = storageData["options"];
 
-      return new Promise((resolve, reject) => {
-        chrome.runtime.sendMessage(
-          {
-            type: "v2p_sync_push",
-            config,
-            filename: this.SYNC_FILENAME,
-            data: localData,
-          },
-          (res) => {
-            if (chrome.runtime.lastError)
-              return reject(new Error(chrome.runtime.lastError.message));
-            if (res && res.ok) resolve(true);
-            else reject(new Error((res && res.error) || "推送失败"));
-          },
-        );
+      await sendRuntimeMessage({
+        type: "v2p_sync_push",
+        config,
+        filename: this.SYNC_FILENAME,
+        data: localData,
       });
+      return true;
     },
 
     async pull() {
       const config = await this.getConfig();
       if (!config) throw new Error("未配置 WebDAV");
 
-      return new Promise((resolve, reject) => {
-        chrome.runtime.sendMessage(
-          {
-            type: "v2p_sync_pull",
-            config,
-            filename: this.SYNC_FILENAME,
-          },
-          (res) => {
-            if (chrome.runtime.lastError)
-              return reject(new Error(chrome.runtime.lastError.message));
-            if (res && res.ok) {
-              const remoteData = res.data;
-              if (remoteData) {
-                if (remoteData.themeMode)
-                  localStorage.setItem(
-                    "user_preferred_theme_mode",
-                    remoteData.themeMode,
-                  );
-                if (remoteData.sidebarOrder)
-                  localStorage.setItem(
-                    "v2p_sidebar_order",
-                    remoteData.sidebarOrder,
-                  );
-                if (remoteData.navCollapsed)
-                  localStorage.setItem(
-                    "v2p_nav_collapsed",
-                    remoteData.navCollapsed,
-                  );
-                if (remoteData.navConfig) {
-                  chrome.storage.local.set({
-                    v2p_nav_config: remoteData.navConfig,
-                  });
-                }
-                if (remoteData.options) {
-                  chrome.storage.local.set({
-                    options: remoteData.options,
-                  });
-                }
-                resolve(true);
-              } else {
-                reject(new Error("云端文件为空"));
-              }
-            } else {
-              reject(new Error((res && res.error) || "拉取失败"));
-            }
-          },
-        );
+      const res = await sendRuntimeMessage({
+        type: "v2p_sync_pull",
+        config,
+        filename: this.SYNC_FILENAME,
       });
+      const remoteData = res && res.data;
+      if (!remoteData) {
+        throw new Error("云端文件为空");
+      }
+
+      const writes = [];
+      if (remoteData.themeMode) {
+        writes.push(() =>
+          v2pStyleStorage.localSet(
+            "user_preferred_theme_mode",
+            remoteData.themeMode,
+          ),
+        );
+      }
+      if (remoteData.sidebarOrder) {
+        writes.push(() =>
+          v2pH5Storage.localSet("v2p_sidebar_order", remoteData.sidebarOrder),
+        );
+      }
+      if (remoteData.navCollapsed) {
+        writes.push(() =>
+          v2pH5Storage.localSet("v2p_nav_collapsed", remoteData.navCollapsed),
+        );
+      }
+      if (remoteData.navConfig) {
+        writes.push(() =>
+          setChromeStorageValues({ v2p_nav_config: remoteData.navConfig }),
+        );
+      }
+      if (remoteData.options) {
+        writes.push(() => setChromeStorageValues({ options: remoteData.options }));
+      }
+
+      let applied = true;
+      for (const write of writes) {
+        try {
+          if (!write()) applied = false;
+        } catch {
+          applied = false;
+        }
+      }
+      if (!applied) {
+        throw new Error("拉取完成，但本地存储写入失败");
+      }
+      return true;
     },
 
     async testConnection(config) {
@@ -401,9 +526,9 @@
 
   // 设置项存在 localStorage（H5 的 options 体系在用户脚本下不生效，故不依赖它）
   const isAutoSigninEnabled = () =>
-    localStorage.getItem(AUTO_SIGNIN_KEY) !== "0";
+    v2pH5Storage.localGet(AUTO_SIGNIN_KEY) !== "0";
   const setAutoSigninEnabled = (enabled) => {
-    localStorage.setItem(AUTO_SIGNIN_KEY, enabled ? "1" : "0");
+    v2pH5Storage.localSet(AUTO_SIGNIN_KEY, enabled ? "1" : "0");
   };
   window.v2pGetAutoSignin = isAutoSigninEnabled;
   window.v2pSetAutoSignin = setAutoSigninEnabled;
@@ -513,7 +638,7 @@
     // 1. 本地记录今天已签过到：确认一次再决定是否跳过。
     //    旧版本在未登录/异常页上会误写这个标记，导致本端永远跳过、每天“签到不成功”。
     //    只有 daily 页确实显示已签（或请求失败需保守跳过）才维持；否则清掉标记继续签到。
-    if (localStorage.getItem(CLOCK_IN_TIME_KEY) === timeNow) {
+    if (v2pH5Storage.localGet(CLOCK_IN_TIME_KEY) === timeNow) {
       const probe = await signinFetch(location.origin + "/mission/daily");
       if (!probe.ok) {
         return;
@@ -524,7 +649,7 @@
       if (!probeEntry && isDailyRewardPage(probeHtml)) {
         return;
       }
-      localStorage.removeItem(CLOCK_IN_TIME_KEY);
+      v2pH5Storage.localRemove(CLOCK_IN_TIME_KEY);
     }
 
     // 2. 如果在首页且有特别奖励入口就直接点掉
@@ -532,7 +657,7 @@
       const gift = document.getElementById("gift_v2excellent");
       if (gift) {
         gift.click();
-        localStorage.setItem(CLOCK_IN_TIME_KEY, timeNow);
+        v2pH5Storage.localSet(CLOCK_IN_TIME_KEY, timeNow);
         setTimeout(() => v2pShowToast("已自动领取特别奖励！"), 500);
         setTimeout(() => {
           const $giftBox = $(gift).closest(".box");
@@ -551,17 +676,17 @@
     }
 
     // 3. 并发防重锁（防止多标签页同时并发签到）
-    if (sessionStorage.getItem(SIGNING_LOCK_KEY) === timeNow) {
+    if (v2pH5Storage.sessionGet(SIGNING_LOCK_KEY) === timeNow) {
       return;
     }
-    sessionStorage.setItem(SIGNING_LOCK_KEY, timeNow);
+    v2pH5Storage.sessionSet(SIGNING_LOCK_KEY, timeNow);
 
     try {
       await doAutoSignIn(timeNow);
     } catch (e) {
       console.warn("[V2EX Pro] 自动签到异常:", e);
     } finally {
-      sessionStorage.removeItem(SIGNING_LOCK_KEY);
+      v2pH5Storage.sessionRemove(SIGNING_LOCK_KEY);
     }
   }
 
@@ -587,7 +712,7 @@
     const dailyEntry = hasRedeemEntry(dailyHtml);
     const dailyPage = isDailyRewardPage(dailyHtml);
     if (!dailyEntry && dailyPage) {
-      localStorage.setItem(CLOCK_IN_TIME_KEY, timeNow);
+      v2pH5Storage.localSet(CLOCK_IN_TIME_KEY, timeNow);
       console.info("[V2EX Pro] 检测到今日已完成签到，静默跳过。");
       return;
     }
@@ -630,7 +755,7 @@
     const resultHtml = redeemRes.text + "\n" + verifyRes.text;
 
     if (isSuccess) {
-      localStorage.setItem(CLOCK_IN_TIME_KEY, timeNow);
+      v2pH5Storage.localSet(CLOCK_IN_TIME_KEY, timeNow);
       const days = parseDays(resultHtml);
       let successMsg = days
         ? `自动签到成功！已连续登录 ${days} 天`
@@ -1375,7 +1500,7 @@ function readPersistedOptions() {
   }
   if (raw == null) {
     try {
-      raw = localStorage.getItem(OPTIONS_STORAGE_KEY);
+      raw = v2pH5Storage.localGet(OPTIONS_STORAGE_KEY);
     } catch {
       raw = null;
     }
@@ -1402,7 +1527,7 @@ function writePersistedOptions(options) {
     // GM 存储不可用时退回 localStorage
   }
   try {
-    localStorage.setItem(OPTIONS_STORAGE_KEY, raw);
+    v2pH5Storage.localSet(OPTIONS_STORAGE_KEY, raw);
   } catch {
     // 隐私模式下 localStorage 可能不可用，忽略即可
   }
@@ -2802,10 +2927,43 @@ async function thankReply(params) {
     params.onFail?.();
   }
 }
-async function crawlTopicPage(path, page = "1") {
-  const res = await fetch(`${V2EX_ORIGIN}${path}?p=${page}`);
-  const htmlText = await res.text();
-  return htmlText;
+async function crawlTopicPage(path, page = "1", signal) {
+  const url = new URL(`${V2EX_ORIGIN}${path}`, V2EX_ORIGIN);
+  url.searchParams.set("p", String(page));
+  url.searchParams.set("_t", String(Date.now()));
+  const requestController = new AbortController();
+  let timedOut = false;
+  const abortRequest = () => requestController.abort();
+  if (signal && signal.aborted) {
+    abortRequest();
+  } else if (signal) {
+    signal.addEventListener("abort", abortRequest, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    requestController.abort();
+  }, 30000);
+  try {
+    const res = await fetch(url, {
+      credentials: "same-origin",
+      headers: { "X-Requested-With": "XMLHttpRequest" },
+      signal: requestController.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`抓取主题第 ${page} 页失败：HTTP ${res.status}`);
+    }
+    return await res.text();
+  } catch (error) {
+    if (timedOut) {
+      const timeoutError = new Error(`抓取主题第 ${page} 页超时`);
+      timeoutError.name = "TimeoutError";
+      throw timeoutError;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abortRequest);
+  }
 }
 async function getCommentPreview(params) {
   const formData = new FormData();
@@ -3206,7 +3364,7 @@ function readLocalMemberTags() {
   }
   if (raw == null) {
     try {
-      raw = localStorage.getItem(MEMBER_TAGS_STORAGE_KEY);
+      raw = v2pH5Storage.localGet(MEMBER_TAGS_STORAGE_KEY);
     } catch {
       raw = null;
     }
@@ -3233,7 +3391,7 @@ function writeLocalMemberTags(tags) {
     // GM 存储不可用时退回 localStorage
   }
   try {
-    localStorage.setItem(MEMBER_TAGS_STORAGE_KEY, raw);
+    v2pH5Storage.localSet(MEMBER_TAGS_STORAGE_KEY, raw);
   } catch {
     // 隐私模式下 localStorage 可能不可用，忽略即可
   }
@@ -3922,7 +4080,7 @@ function applyReplyView(mode, { persist = true } = {}) {
   replyViewMode = mode;
   if (persist) {
     try {
-      sessionStorage.setItem(getReplyViewStorageKey(), mode);
+      v2pH5Storage.sessionSet(getReplyViewStorageKey(), mode);
     } catch {
       // 隐私模式下 sessionStorage 可能不可用，忽略即可
     }
@@ -4012,7 +4170,7 @@ function restoreStoredReplyView() {
   if (!replyViewState) return;
   let stored = null;
   try {
-    stored = sessionStorage.getItem(getReplyViewStorageKey());
+    stored = v2pH5Storage.sessionGet(getReplyViewStorageKey());
   } catch {
     stored = null;
   }
@@ -4088,7 +4246,7 @@ function requestFloorJump(floor) {
     return false;
   }
   try {
-    sessionStorage.setItem(getFloorJumpStorageKey(), String(floor));
+    v2pH5Storage.sessionSet(getFloorJumpStorageKey(), String(floor));
   } catch {
     // 隐私模式下 sessionStorage 可能不可用，仍然允许跳页，只是不自动定位
   }
@@ -4104,8 +4262,8 @@ function requestFloorJump(floor) {
 function handlePendingFloorJump() {
   let raw = null;
   try {
-    raw = sessionStorage.getItem(getFloorJumpStorageKey());
-    if (raw) sessionStorage.removeItem(getFloorJumpStorageKey());
+    raw = v2pH5Storage.sessionGet(getFloorJumpStorageKey());
+    if (raw) v2pH5Storage.sessionRemove(getFloorJumpStorageKey());
   } catch {
     raw = null;
   }
@@ -4260,7 +4418,7 @@ var init_home = __esm({
           $headerCell.css("border-bottom", "");
         }
         // 存储状态：'1' 为折叠，'0' 为展开
-        localStorage.setItem(STORAGE_KEY, isCollapsed ? "1" : "0");
+        v2pH5Storage.localSet(STORAGE_KEY, isCollapsed ? "1" : "0");
       };
 
       // 6. 绑定点击事件
@@ -4271,7 +4429,7 @@ var init_home = __esm({
       });
 
       // 7. 初始化：读取存储的状态并应用
-      const savedState = localStorage.getItem(STORAGE_KEY) === "1";
+      const savedState = v2pH5Storage.localGet(STORAGE_KEY) === "1";
       applyState(savedState);
 
       // 8. 将按钮插入到“节点导航”文字后面
@@ -4327,7 +4485,7 @@ var init_home = __esm({
           $box.css("margin-bottom", "");
           $headerContainer.css("border-bottom", "");
         }
-        localStorage.setItem(storageKey, isCollapsed ? "1" : "0");
+        v2pH5Storage.localSet(storageKey, isCollapsed ? "1" : "0");
       };
 
       // 5. 绑定点击事件
@@ -4337,7 +4495,7 @@ var init_home = __esm({
       });
 
       // 6. 初始化：读取存储的状态并应用
-      const savedState = localStorage.getItem(storageKey) === "1";
+      const savedState = v2pH5Storage.localGet(storageKey) === "1";
       applyState(savedState);
 
       // 7. 将按钮插入到标题文字后面
@@ -4467,7 +4625,7 @@ var init_home = __esm({
 
           // 应用新顺序并保存
           applyOrder(currentOrder);
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(currentOrder));
+          v2pH5Storage.localSet(STORAGE_KEY, JSON.stringify(currentOrder));
 
           $("[data-v2p-sortable]").removeClass(
             "v2p-drag-over-top v2p-drag-over-bottom",
@@ -4496,7 +4654,7 @@ var init_home = __esm({
       }
 
       // 恢复保存的排列顺序
-      const saved = localStorage.getItem(STORAGE_KEY);
+      const saved = v2pH5Storage.localGet(STORAGE_KEY);
       if (saved) {
         try {
           const order = JSON.parse(saved);
@@ -6200,9 +6358,23 @@ function toTopReplyItems(commentDataList, page) {
 // 一次打出上百个请求；抓取结果按主题做短期缓存，重复打开时不再重抓。
 const TOP_REPLY_FETCH_CONCURRENCY = 4;
 const TOP_REPLY_CACHE_TTL = 10 * 60 * 1e3;
-const TOP_REPLY_CACHE_VERSION = 1;
+const TOP_REPLY_CACHE_VERSION = 2;
 const TOP_REPLY_CACHE_PREFIX = "v2p_top_reply_cache:";
+const TOP_REPLY_CACHE_MAX_ENTRIES = 6;
+const TOP_REPLY_CACHE_MAX_BYTES = 1024 * 1024;
 const TOP_REPLY_DEFAULT_MAX_PAGES = 20;
+let activeTopReplyAbortController = null;
+
+function cancelTopReplyFetches() {
+  if (activeTopReplyAbortController) {
+    activeTopReplyAbortController.abort();
+    activeTopReplyAbortController = null;
+  }
+}
+
+window.addEventListener("pagehide", (event) => {
+  if (!event.persisted) cancelTopReplyFetches();
+});
 
 function getTopReplyMaxPages(options) {
   const value = Math.trunc(Number(options?.topReply?.maxPages));
@@ -6229,38 +6401,74 @@ function getTopReplyCacheKey(currentPage, options) {
 }
 
 function readTopReplyCache(key) {
+  const raw = v2pH5Storage.sessionGet(key);
+  if (!raw) return null;
+  let data;
   try {
-    const raw = sessionStorage.getItem(key);
-    if (!raw) return null;
-    const data = JSON.parse(raw);
-    const fresh =
-      data &&
-      data.v === TOP_REPLY_CACHE_VERSION &&
-      Array.isArray(data.list) &&
-      Date.now() - Number(data.ts) <= TOP_REPLY_CACHE_TTL;
-    if (!fresh) {
-      sessionStorage.removeItem(key);
-      return null;
-    }
-    return data;
+    data = JSON.parse(raw);
   } catch {
+    v2pH5Storage.sessionRemove(key);
     return null;
+  }
+  const fresh =
+    data &&
+    data.v === TOP_REPLY_CACHE_VERSION &&
+    Array.isArray(data.list) &&
+    Number.isFinite(Number(data.ts)) &&
+    Date.now() - Number(data.ts) <= TOP_REPLY_CACHE_TTL;
+  if (!fresh) {
+    v2pH5Storage.sessionRemove(key);
+    return null;
+  }
+  return data;
+}
+
+function pruneTopReplyCache() {
+  try {
+    const entries = [];
+    for (let i = 0; i < v2pH5Storage.sessionLength(); i++) {
+      const key = v2pH5Storage.sessionKey(i);
+      if (!key || !key.startsWith(TOP_REPLY_CACHE_PREFIX)) continue;
+      const raw = v2pH5Storage.sessionGet(key);
+      if (!raw) continue;
+      let ts = 0;
+      try {
+        ts = Number(JSON.parse(raw).ts) || 0;
+      } catch {
+        ts = 0;
+      }
+      if (!ts || Date.now() - ts > TOP_REPLY_CACHE_TTL) {
+        v2pH5Storage.sessionRemove(key);
+      } else {
+        entries.push({ key, ts, size: raw.length });
+      }
+    }
+    entries.sort((a, b) => a.ts - b.ts);
+    let totalBytes = entries.reduce((sum, entry) => sum + entry.size, 0);
+    while (
+      entries.length > TOP_REPLY_CACHE_MAX_ENTRIES ||
+      totalBytes > TOP_REPLY_CACHE_MAX_BYTES
+    ) {
+      const oldest = entries.shift();
+      if (!oldest) break;
+      v2pH5Storage.sessionRemove(oldest.key);
+      totalBytes -= oldest.size;
+    }
+  } catch {
+    // 存储不可用时放弃清理，不影响高赞回复本身
   }
 }
 
 function writeTopReplyCache(key, data) {
-  try {
-    sessionStorage.setItem(
-      key,
-      JSON.stringify({
-        v: TOP_REPLY_CACHE_VERSION,
-        ts: Date.now(),
-        ...data,
-      }),
-    );
-  } catch {
-    // 隐私模式或配额不足时放弃缓存，不影响正常显示
-  }
+  const raw = JSON.stringify({
+    v: TOP_REPLY_CACHE_VERSION,
+    ts: Date.now(),
+    ...data,
+  });
+  if (raw.length > TOP_REPLY_CACHE_MAX_BYTES) return;
+  pruneTopReplyCache();
+  if (!v2pH5Storage.sessionSet(key, raw)) return;
+  pruneTopReplyCache();
 }
 
 // 用户感谢某条回复后，赞数已变化，清掉当前主题的缓存，下次打开重新统计
@@ -6268,11 +6476,11 @@ function clearTopReplyCache() {
   const prefix = `${TOP_REPLY_CACHE_PREFIX}${TOP_REPLY_CACHE_VERSION}:${getTopReplyTopicKey()}:`;
   try {
     const keys = [];
-    for (let i = 0; i < sessionStorage.length; i++) {
-      const key = sessionStorage.key(i);
+    for (let i = 0; i < v2pH5Storage.sessionLength(); i++) {
+      const key = v2pH5Storage.sessionKey(i);
       if (key?.startsWith(prefix)) keys.push(key);
     }
-    keys.forEach((key) => sessionStorage.removeItem(key));
+    keys.forEach((key) => v2pH5Storage.sessionRemove(key));
   } catch {
     // 忽略存储异常
   }
@@ -6316,11 +6524,11 @@ function selectTopReplyPages(pageNumbers, currentPage, maxPages) {
 }
 
 // 限制同时进行的分页请求数量，避免移动端网络与内存瞬时压力过大
-async function runWithConcurrency(items, limit, worker) {
+async function runWithConcurrency(items, limit, worker, signal) {
   const results = new Array(items.length);
   let cursor = 0;
   const run = async () => {
-    while (cursor < items.length) {
+    while (cursor < items.length && !(signal && signal.aborted)) {
       const index = cursor;
       cursor += 1;
       try {
@@ -6339,7 +6547,7 @@ async function runWithConcurrency(items, limit, worker) {
 }
 
 // PC 端同样按「当前页 DOM + 其它分页 HTML」合并全帖回复，这里保持一致
-async function collectTopicReplies({ options, commentDataList }) {
+async function collectTopicReplies({ options, commentDataList, signal }) {
   const currentPage =
     Number(new URLSearchParams(window.location.search).get("p")) || 1;
   // 页面顶部与底部各有一组相同的分页链接，直接用会重复抓取同一页，
@@ -6373,10 +6581,13 @@ async function collectTopicReplies({ options, commentDataList }) {
       selection.fetchPages,
       TOP_REPLY_FETCH_CONCURRENCY,
       async (page) => {
-        const htmlText = await crawlTopicPage(path, String(page));
+        const htmlText = await crawlTopicPage(path, String(page), signal);
         const bodyMatch = htmlText.match(/<body[^>]*>([\s\S]+?)<\/body>/i);
         const $body = $(bodyMatch ? bodyMatch[0] : htmlText);
         const $cells = $body.find('.cell[id^="r_"]');
+        if ($cells.length === 0) {
+          throw new Error(`抓取主题第 ${page} 页未发现回复内容`);
+        }
         const pageData = getCommentDataList({
           options,
           $commentTableRows: $cells.find("> table > tbody > tr"),
@@ -6384,7 +6595,18 @@ async function collectTopicReplies({ options, commentDataList }) {
         });
         return { i: page, replyList: toTopReplyItems(pageData, page) };
       },
+      signal,
     );
+    if (signal && signal.aborted) {
+      return {
+        aborted: true,
+        replyList: repliesMap.flatMap((item) => item.replyList),
+        totalPageCount: selection.totalPageCount,
+        fetchedPageCount: repliesMap.length,
+        failedPageCount: selection.fetchPages.length,
+        truncated: selection.truncated,
+      };
+    }
     const fulfilled = results.filter((result) => result.status === "fulfilled");
     fulfilled.forEach((result) => repliesMap.push(result.value));
     failedPageCount = selection.fetchPages.length - fulfilled.length;
@@ -6543,7 +6765,24 @@ async function handleTopReplies({ options, commentDataList }) {
     topReplyList = cached.list;
     scope = cached;
   } else {
-    const collected = await collectTopicReplies({ options, commentDataList });
+    if (activeTopReplyAbortController) {
+      activeTopReplyAbortController.abort();
+    }
+    const controller = new AbortController();
+    activeTopReplyAbortController = controller;
+    let collected;
+    try {
+      collected = await collectTopicReplies({
+        options,
+        commentDataList,
+        signal: controller.signal,
+      });
+    } finally {
+      if (activeTopReplyAbortController === controller) {
+        activeTopReplyAbortController = null;
+      }
+    }
+    if (controller.signal.aborted || collected?.aborted) return;
     topReplyList = pickTopReplies(
       collected.replyList,
       minLikeCount,
@@ -6554,7 +6793,6 @@ async function handleTopReplies({ options, commentDataList }) {
       totalPageCount: collected.totalPageCount,
       truncated: collected.truncated,
     };
-    // 有分页抓取失败时结果不完整，不写入缓存，下次打开可以重试
     if (collected.failedPageCount === 0) {
       writeTopReplyCache(cacheKey, { ...scope, list: topReplyList });
     }
@@ -7415,7 +7653,7 @@ function renderThemeSettingItem($container) {
   const current =
     (typeof window.v2pGetTheme === "function"
       ? window.v2pGetTheme()
-      : localStorage.getItem("user_preferred_theme_mode")) || "aqua";
+      : v2pH5Storage.localGet("user_preferred_theme_mode")) || "aqua";
   const themes = [
     { key: "light", label: "浅色" },
     { key: "dawn", label: "晨光" },
@@ -7438,7 +7676,7 @@ function renderThemeSettingItem($container) {
         window.v2pSetTheme(key);
       } else {
         try {
-          localStorage.setItem("user_preferred_theme_mode", key);
+          v2pH5Storage.localSet("user_preferred_theme_mode", key);
         } catch (e) {}
         window.dispatchEvent(
           new CustomEvent("v2p-change-theme", { detail: { mode: key } }),
@@ -7615,7 +7853,7 @@ function handleSettingsModal() {
       const curMode =
         (typeof window.v2pGetTheme === "function"
           ? window.v2pGetTheme()
-          : localStorage.getItem("user_preferred_theme_mode")) || "aqua";
+          : v2pH5Storage.localGet("user_preferred_theme_mode")) || "aqua";
       $content.find(".v2p-theme-radio").each((_, el) => {
         const $el = $(el);
         $el.toggleClass("active", $el.attr("data-theme-key") === curMode);
@@ -8514,10 +8752,10 @@ runAfterLoaded(() => {
   });
 
   if (document.body) {
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
   } else {
     document.addEventListener("DOMContentLoaded", () => {
-      observer.observe(document.body, { childList: true, subtree: true });
+      observer.observe(document.documentElement, { childList: true, subtree: true });
     });
   }
 })();
@@ -8642,10 +8880,10 @@ runAfterLoaded(() => {
   // 监听动态变化（使用 rAF 节流防抖，避免高频连续触发）
   const observer = new MutationObserver(scheduleCheck);
   if (document.body) {
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
   } else {
     document.addEventListener("DOMContentLoaded", () => {
-      observer.observe(document.body, { childList: true, subtree: true });
+      observer.observe(document.documentElement, { childList: true, subtree: true });
     });
   }
 })();
@@ -8795,7 +9033,7 @@ runAfterLoaded(() => {
     // 如果 URL 有 ?tab= 参数，只在循环外保存一次到 localStorage
     const urlTab = new URLSearchParams(window.location.search).get("tab");
     if (urlTab) {
-      localStorage.setItem("v2p_last_tab_id", urlTab);
+      v2pH5Storage.localSet("v2p_last_tab_id", urlTab);
     }
 
     // 渲染 config 中的 tab
@@ -8853,7 +9091,7 @@ runAfterLoaded(() => {
             } else if (initialActiveHref) {
               isCurrent = item.href === initialActiveHref;
             } else {
-              const lastTab = localStorage.getItem("v2p_last_tab_id");
+              const lastTab = v2pH5Storage.localGet("v2p_last_tab_id");
               isCurrent = lastTab ? itemTab === lastTab : false;
             }
           }
@@ -8914,7 +9152,7 @@ runAfterLoaded(() => {
 
       // 恢复滚动位置（使用 rAF 确保布局完成）
       requestAnimationFrame(() => {
-        const saved = localStorage.getItem(fullKey);
+        const saved = v2pH5Storage.localGet(fullKey);
         if (saved != null) {
           const val = Number(saved);
           if (!Number.isNaN(val)) {
@@ -8943,7 +9181,7 @@ runAfterLoaded(() => {
           ticking = true;
           requestAnimationFrame(() => {
             ticking = false;
-            localStorage.setItem(fullKey, String(container.scrollLeft));
+            v2pH5Storage.localSet(fullKey, String(container.scrollLeft));
           });
         },
         { passive: true },
@@ -9276,12 +9514,12 @@ runAfterLoaded(() => {
 
   // 监听动态变化（优先仅监听右侧边栏并加防抖）
   const observer = new MutationObserver(scheduleReplace);
-  const targetContainer = document.getElementById("Rightbar") || document.body;
+   const targetContainer = document.getElementById("Rightbar") || document.documentElement;
   if (targetContainer) {
     observer.observe(targetContainer, { childList: true, subtree: true });
   } else {
     document.addEventListener("DOMContentLoaded", () => {
-      const rightbar = document.getElementById("Rightbar") || document.body;
+       const rightbar = document.getElementById("Rightbar") || document.documentElement;
       if (rightbar)
         observer.observe(rightbar, { childList: true, subtree: true });
     });

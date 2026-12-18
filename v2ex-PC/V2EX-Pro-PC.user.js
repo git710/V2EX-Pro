@@ -234,8 +234,178 @@
   const TOP_REPLY_CACHE_TTL = 10 * 60 * 1e3;
   const TOP_REPLY_CACHE_MAX_ENTRIES = 6;
   const TOP_REPLY_CACHE_MAX_BYTES = 1024 * 1024;
-  const TOP_REPLY_CACHE_VERSION = 1;
+  const TOP_REPLY_CACHE_VERSION = 2;
   const TOP_REPLY_CACHE_PREFIX = "v2p_top_reply_cache:";
+  const CARD_CACHE_KEY = "v2p_card_cache:v1";
+  const CARD_CACHE_MAX_ENTRIES = 80;
+  const CARD_CACHE_MAX_BYTES = 1024 * 1024;
+  const CARD_CACHE_WRITE_DELAY = 1500;
+  let activeReplyPageController = null;
+  let configNoteSyncTimer = 0;
+
+  function getLocalStorage(key, fallback = null) {
+    try {
+      let value = window.localStorage.getItem(key);
+      return value == null ? fallback : value;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function setLocalStorage(key, value) {
+    try {
+      window.localStorage.setItem(key, value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function removeLocalStorage(key) {
+    try {
+      window.localStorage.removeItem(key);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function cancelPendingReplyFetches() {
+    if (activeReplyPageController) {
+      activeReplyPageController.abort();
+      activeReplyPageController = null;
+    }
+  }
+
+  // 解析 V2EX 原生用户徽章。仅保留展示所需字段和安全的 SVG 像素块数据，
+  // 避免直接把页面 HTML 注入弹窗。
+  function parseUserBadges(root) {
+    if (!root || !root.querySelectorAll) return [];
+    let nodes = root.querySelectorAll(".badges > .badge");
+    if (!nodes.length) return [];
+    return Array.from(nodes)
+      .map((node) => {
+        let classList = Array.from(node.classList || []);
+        let kind = "unknown";
+        if (classList.includes("pro-cap")) {
+          kind = "cap";
+        } else if (classList.includes("pro")) {
+          kind = "pro";
+        } else if (classList.includes("op")) {
+          kind = "op";
+        } else if (classList.includes("mod")) {
+          kind = "mod";
+        }
+        let tierClass = classList.find((name) =>
+          /^pro-t\d+(?:-cap)?$/.test(name),
+        );
+        let tierMatch = tierClass && tierClass.match(/^pro-t(\d+)/);
+        let tier = tierMatch ? Number(tierMatch[1]) : 1;
+        let rects = [];
+        if (kind === "cap") {
+          rects = Array.from(node.querySelectorAll("svg rect"))
+            .slice(0, 48)
+            .map((rect) => {
+              let readNumber = (name) => {
+                let value = Number(rect.getAttribute(name));
+                return Number.isFinite(value) && value >= 0 && value <= 99
+                  ? value
+                  : 0;
+              };
+              let fill = rect.getAttribute("fill") || "";
+              if (!/^#[0-9a-f]{3,8}$/i.test(fill)) return null;
+              return {
+                x: readNumber("x"),
+                y: readNumber("y"),
+                width: readNumber("width"),
+                height: readNumber("height"),
+                fill,
+              };
+            })
+            .filter(Boolean);
+        }
+        return {
+          kind,
+          tier,
+          text: (node.textContent || "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 16),
+          title: (node.getAttribute("title") || "").trim().slice(0, 100),
+          rects,
+        };
+      })
+      .filter(Boolean);
+  }
+
+  function hasUserBadgeType(badges, kind) {
+    return (
+      Array.isArray(badges) && badges.some((badge) => badge.kind === kind)
+    );
+  }
+
+  function renderUserBadges(badges, key = "v2p-user-badges") {
+    if (!Array.isArray(badges) || !badges.length) {
+      return vue.createCommentVNode("", true);
+    }
+    return vue.createElementVNode(
+      "div",
+      {
+        key,
+        class: "v2p-badges",
+        "aria-label": "用户徽章",
+      },
+      badges.map((badge, index) => {
+        let tier =
+          Number.isFinite(badge.tier) && badge.tier > 0
+            ? Math.min(badge.tier, 7)
+            : 1;
+        let classes = [
+          "v2p-badge",
+          `v2p-badge-${badge.kind || "unknown"}`,
+          `v2p-badge-tier-${tier}`,
+        ];
+        let children;
+        if (badge.kind === "cap" && badge.rects && badge.rects.length) {
+          children = [
+            vue.createElementVNode(
+              "svg",
+              {
+                width: "9",
+                height: "9",
+                viewBox: "0 0 9 9",
+                "shape-rendering": "crispEdges",
+                "aria-hidden": "true",
+              },
+              badge.rects.map((rect, rectIndex) =>
+                vue.createElementVNode("rect", {
+                  key: rectIndex,
+                  x: String(rect.x),
+                  y: String(rect.y),
+                  width: String(rect.width),
+                  height: String(rect.height),
+                  fill: rect.fill,
+                }),
+              ),
+            ),
+          ];
+        } else {
+          children = [
+            vue.createTextVNode(badge.kind === "cap" ? "◆" : badge.text || ""),
+          ];
+        }
+        return vue.createElementVNode(
+          "div",
+          {
+            key: index,
+            class: vue.normalizeClass(classes),
+            title: badge.title || undefined,
+          },
+          children,
+        );
+      }),
+    );
+  }
 
   // 读取用户配置的页数上限；异常值回退默认值，并做硬上限保护
   function getTopReplyMaxPages() {
@@ -382,11 +552,12 @@
   }
 
   // 限制同时进行的分页请求数量，避免大主题瞬时发出大量请求
-  async function runWithConcurrency(items, limit, worker) {
+  async function runWithConcurrency(items, limit, worker, signal) {
     const results = new Array(items.length);
     let cursor = 0;
     const run = async () => {
       while (cursor < items.length) {
+        if (signal && signal.aborted) break;
         const index = cursor;
         cursor += 1;
         try {
@@ -810,37 +981,35 @@
       if (a && functions.isExternalLink(a.href)) {
         return data;
       }
-      if (l.pathname === "/") {
+      let pathname = l.pathname || "/";
+      let search = l.search || "";
+      if (pathname === "/") {
         data.pageType = PageType.Home;
-      } else if (l.pathname === "/changes") {
+      } else if (pathname === "/changes") {
         data.pageType = PageType.Changes;
-      } else if (l.pathname === "/v2hot") {
+      } else if (pathname === "/v2hot") {
         data.pageType = PageType.Hot;
-      } else if (l.pathname === "/recent") {
+      } else if (pathname === "/recent") {
         data.pageType = PageType.Changes;
-      } else if (l.href.match(/.com\/?tab=/)) {
-        data.pageType = PageType.Home;
-      } else if (l.href.match(/.com\/go\//)) {
-        if (!l.href.includes("/links")) {
+      } else if (pathname.startsWith("/go/")) {
+        if (!pathname.includes("/links")) {
           data.pageType = PageType.Node;
         }
-      } else if (l.href.match(/.com\/member/)) {
+      } else if (pathname === "/member" || pathname.startsWith("/member/")) {
+        let memberMatch = pathname.match(/^\/member\/([^/]+)/);
         data.pageType = PageType.Member;
-        data.username = l.pathname
-          .replace("/member/", "")
-          .replace("/replies", "")
-          .replace("/topics", "");
+        data.username = memberMatch ? memberMatch[1] : "";
       } else {
-        let r2 = l.href.match(/.com\/t\/([\d]+)/);
+        let r2 = pathname.match(/^\/t\/([\d]+)/);
         if (
           r2 &&
-          !l.pathname.includes("review") &&
-          !l.pathname.includes("info")
+          !pathname.includes("review") &&
+          !pathname.includes("info")
         ) {
           data.pageType = PageType.Post;
           data.pageData.id = r2[1];
-          if (l.search) {
-            let pr = l.href.match(/\?p=([\d]+)/);
+          if (search) {
+            let pr = search.match(/(?:^\?|&)p=([\d]+)/);
             if (pr) data.pageData.pageNo = Number(pr[1]);
           }
         }
@@ -893,7 +1062,7 @@
     },
     //从本地读取配置
     initConfig() {
-      let configStr = localStorage.getItem("v2ex-config");
+      let configStr = getLocalStorage("v2ex-config");
       let configMap = {};
       let configObj = {};
       let userName = window.user.username || "default";
@@ -917,7 +1086,7 @@
         }
       }
       configMap[userName] = window.config;
-      localStorage.setItem("v2ex-config", JSON.stringify(configMap));
+      setLocalStorage("v2ex-config", JSON.stringify(configMap));
     },
     deepAssign(...arg) {
       let name, options, src, copy;
@@ -974,6 +1143,7 @@
   };
   const DefaultPost = {
     allReplyUsers: [],
+    badges: [],
     content_rendered: "",
     createDate: "",
     createDateAgo: "",
@@ -3773,11 +3943,8 @@
       },
     },
     data() {
-      let savedTheme = "aqua";
-      try {
-        savedTheme =
-          localStorage.getItem("user_preferred_theme_mode") || "aqua";
-      } catch (e) {}
+      let savedTheme =
+        getLocalStorage("user_preferred_theme_mode") || "aqua";
       return {
         tabIndex: 0,
         currentTheme: savedTheme,
@@ -3793,10 +3960,8 @@
       };
     },
     created() {
-      try {
-        let saved = localStorage.getItem("user_preferred_theme_mode");
-        if (saved) this.currentTheme = saved;
-      } catch (e) {}
+      let saved = getLocalStorage("user_preferred_theme_mode");
+      if (saved) this.currentTheme = saved;
       window.addEventListener("v2p-theme-change", (e) => {
         if (e && e.detail && e.detail.mode) {
           this.currentTheme = e.detail.mode;
@@ -3863,10 +4028,8 @@
       },
       show(n2) {
         if (n2) {
-          try {
-            let saved = localStorage.getItem("user_preferred_theme_mode");
-            this.currentTheme = saved || "aqua";
-          } catch (e) {}
+          this.currentTheme =
+            getLocalStorage("user_preferred_theme_mode") || "aqua";
           if (this.config.version < DefaultVal.currentVersion) {
             $(".v2pro-new").remove();
           }
@@ -3926,9 +4089,7 @@
       },
       setTheme(mode) {
         this.currentTheme = mode;
-        try {
-          localStorage.setItem("user_preferred_theme_mode", mode);
-        } catch (e) {}
+        setLocalStorage("user_preferred_theme_mode", mode);
         if (typeof window.v2pSetTheme === "function") {
           window.v2pSetTheme(mode);
         } else {
@@ -6218,7 +6379,9 @@
                   _hoisted_5$6,
                 ),
               ]),
-              $props.comment.isOp
+              renderUserBadges($props.comment.badges, "comment-badges"),
+              $props.comment.isOp &&
+              !hasUserBadgeType($props.comment.badges, "op")
                 ? (vue.openBlock(),
                   vue.createElementBlock("div", _hoisted_6$6, "OP"))
                 : vue.createCommentVNode("", true),
@@ -6226,7 +6389,8 @@
                 ? (vue.openBlock(),
                   vue.createElementBlock("div", _hoisted_7$6, "DUP"))
                 : vue.createCommentVNode("", true),
-              $props.comment.isMod
+              $props.comment.isMod &&
+              !hasUserBadgeType($props.comment.badges, "mod")
                 ? (vue.openBlock(),
                   vue.createElementBlock("div", _hoisted_8$6, "MOD"))
                 : vue.createCommentVNode("", true),
@@ -8338,11 +8502,15 @@
                           1,
                         ))
                       : vue.createCommentVNode("", true),
-                    __props.comment.isMod && __props.isRight
+                    __props.comment.isMod &&
+                    __props.isRight &&
+                    !hasUserBadgeType(__props.comment.badges, "mod")
                       ? (vue.openBlock(),
                         vue.createElementBlock("div", _hoisted_8$3, "MOD"))
                       : vue.createCommentVNode("", true),
-                    __props.comment.isOp && __props.isRight
+                    __props.comment.isOp &&
+                    __props.isRight &&
+                    !hasUserBadgeType(__props.comment.badges, "op")
                       ? (vue.openBlock(),
                         vue.createElementBlock("div", _hoisted_9$3, "OP"))
                       : vue.createCommentVNode("", true),
@@ -8356,11 +8524,19 @@
                       9,
                       _hoisted_10$3,
                     ),
-                    __props.comment.isOp && !__props.isRight
+                    renderUserBadges(
+                      __props.comment.badges,
+                      "single-comment-badges",
+                    ),
+                    __props.comment.isOp &&
+                    !__props.isRight &&
+                    !hasUserBadgeType(__props.comment.badges, "op")
                       ? (vue.openBlock(),
                         vue.createElementBlock("div", _hoisted_11$3, "OP"))
                       : vue.createCommentVNode("", true),
-                    __props.comment.isMod && !__props.isRight
+                    __props.comment.isMod &&
+                    !__props.isRight &&
+                    !hasUserBadgeType(__props.comment.badges, "mod")
                       ? (vue.openBlock(),
                         vue.createElementBlock("div", _hoisted_12$2, "MOD"))
                       : vue.createCommentVNode("", true),
@@ -8644,7 +8820,7 @@
     },
     data() {
       return {
-        isSticky: false,
+        isSticky: true,
         selectCallIndex: 0,
         postDetailWidth: 0,
         showCallList: false,
@@ -8785,6 +8961,7 @@
     },
     watch: {
       "post.id"(n2, o) {
+        this.isSticky = true;
         if (this.$refs["post-editor"]) {
           this.$refs["post-editor"].content = "";
           vue.nextTick(() => {
@@ -8808,6 +8985,7 @@
           if (this.isPost) return;
           if (newVal) {
             this.currentFloor = "";
+            this.isSticky = true;
             vue.nextTick(() => {
               var _a, _b;
               (_b = (_a = this.$refs) == null ? void 0 : _a.main) == null
@@ -9102,7 +9280,6 @@
       },
       goBottom() {
         this.currentFloor = "";
-        this.isSticky = false;
         setTimeout(() => {
           if (this.isPost) {
             let body = $("body , html");
@@ -9418,6 +9595,10 @@
                           9,
                           _hoisted_11$2,
                         ),
+                        renderUserBadges(
+                          $options.post.badges,
+                          "post-author-badges",
+                        ),
                         _cache[33] ||
                           (_cache[33] = vue.createTextVNode(" · ", -1)),
                         $options.post.member.createDate
@@ -9654,8 +9835,7 @@
                       {
                         onReply:
                           _cache[1] ||
-                          (_cache[1] = ($event) =>
-                            ($data.isSticky = !$data.isSticky)),
+                          (_cache[1] = ($event) => ($data.isSticky = true)),
                       },
                       {
                         default: vue.withCtx(() => [
@@ -9890,6 +10070,84 @@
                         ))
                       : vue.createCommentVNode("", true),
                   ]),
+                  $options.isLogin
+                    ? (vue.openBlock(),
+                      vue.createElementBlock(
+                        "div",
+                        {
+                          key: 2,
+                          class: vue.normalizeClass([
+                            "my-box v2p-reply-box",
+                            { sticky: $data.isSticky },
+                          ]),
+                          ref: "replyBox",
+                        },
+                        [
+                          vue.createElementVNode("div", _hoisted_30, [
+                            _cache[42] ||
+                              (_cache[42] = vue.createElementVNode(
+                                "span",
+                                null,
+                                "添加一条新回复",
+                                -1,
+                              )),
+                            vue.createElementVNode("div", _hoisted_31, [
+                              $data.isSticky
+                                ? (vue.openBlock(),
+                                  vue.createElementBlock(
+                                    "a",
+                                    {
+                                      key: 0,
+                                      style: { "margin-right": "2rem" },
+                                      onClick:
+                                        _cache[4] ||
+                                        (_cache[4] = vue.withModifiers(
+                                          ($event) => ($data.isSticky = false),
+                                          ["stop"],
+                                        )),
+                                    },
+                                    "取消回复框停靠",
+                                  ))
+                                : vue.createCommentVNode("", true),
+                              vue.createElementVNode(
+                                "a",
+                                {
+                                  onClick:
+                                    _cache[5] ||
+                                    (_cache[5] = vue.withModifiers(
+                                      (...args) =>
+                                        $options.scrollTop &&
+                                        $options.scrollTop(...args),
+                                      ["stop"],
+                                    )),
+                                },
+                                "回到顶部",
+                              ),
+                            ]),
+                          ]),
+                          vue.createElementVNode("div", _hoisted_32, [
+                            vue.createVNode(
+                              _component_PostEditor,
+                              {
+                                onClose: $options.goBottom,
+                                ref: "post-editor",
+                                useType: "reply-post",
+                                onClick:
+                                  _cache[6] ||
+                                  (_cache[6] = vue.withModifiers(
+                                    ($event) => ($data.isSticky = true),
+                                    ["stop"],
+                                  )),
+                              },
+                              null,
+                              8,
+                              ["onClose"],
+                            ),
+                          ]),
+                        ],
+                        2,
+                      ))
+                    : vue.createCommentVNode("", true),
                 ],
                 4,
               ),
@@ -11065,6 +11323,7 @@
     data() {
       return {
         loading: window.pageType === PageType.Post,
+        detailRequestId: 0,
         refreshLoading: false,
         loadMore: false,
         isLogin: !!window.user.username,
@@ -11142,7 +11401,7 @@
     watch: {
       config: {
         handler(newVal, oldVal) {
-          let configStr = localStorage.getItem("v2ex-config");
+          let configStr = getLocalStorage("v2ex-config");
           let configObj = {};
           if (configStr) {
             try {
@@ -11152,12 +11411,19 @@
             }
           }
           configObj[window.user.username || "default"] = newVal;
-          localStorage.setItem("v2ex-config", JSON.stringify(configObj));
+          setLocalStorage("v2ex-config", JSON.stringify(configObj));
           window.config = newVal;
-          window.parse.editNoteItem(
-            window.user.configPrefix + JSON.stringify(window.config),
-            window.user.configNoteId,
-          );
+          clearTimeout(configNoteSyncTimer);
+          configNoteSyncTimer = setTimeout(() => {
+            Promise.resolve(
+              window.parse.editNoteItem(
+                window.user.configPrefix + JSON.stringify(window.config),
+                window.user.configNoteId,
+              ),
+            ).catch(() => {
+              console.warn("[V2EX Pro] 同步配置到记事本失败");
+            });
+          }, 600);
         },
         deep: true,
       },
@@ -11199,6 +11465,7 @@
         }
       },
       show(newVal) {
+        if (!newVal) cancelPendingReplyFetches();
         if (this.pageType === PageType.Post) return;
         if (newVal) {
           document.documentElement.style.overflow = "hidden";
@@ -11857,6 +12124,9 @@
         });
       },
       async getPostDetail(post) {
+        const detailRequestId = ++this.detailRequestId;
+        const isStaleDetailRequest = () =>
+          detailRequestId !== this.detailRequestId;
         this.current = post;
         this.show = true;
         let url2 = location.origin + "/t/" + this.current.id;
@@ -11870,6 +12140,7 @@
         } else {
           this.loading = true;
           functions.getPostDetailByApi(this.current.id).then((d2) => {
+            if (isStaleDetailRequest()) return;
             d2.replyCount = d2.replies;
             this.current = Object.assign(this.current, d2);
             if (this.current.replyCount > window.config.maxReplyCountLimit) {
@@ -11902,6 +12173,7 @@
             let apiRes = await window.fetch(url2 + "?p=1&_t=" + Date.now(), {
               cache: "no-store",
             });
+            if (isStaleDetailRequest()) return;
             if (apiRes.status === 404) {
               eventBus.emit(CMD.SHOW_MSG, {
                 type: "error",
@@ -11935,6 +12207,7 @@
           let body = $(bodyText[0]);
           decodeEmail(body);
           await window.parse.getPostDetail(this.current, body, htmlText);
+          if (isStaleDetailRequest()) return;
           let index = this.list.findIndex((v) => v.id == this.current.id);
           if (index > -1) {
             this.list[index] = functions.clone(this.current);
@@ -11944,6 +12217,7 @@
           this.current = Object.assign({}, this.current);
           this.refreshLoading = this.loading = false;
           await window.parse.parseOp(this.current);
+          if (isStaleDetailRequest()) return;
           if (alreadyHasReply) {
             let newCount =
               (this.current.replyList && this.current.replyList.length) || 0;
@@ -11961,6 +12235,7 @@
             }
           }
         } catch (err) {
+          if (isStaleDetailRequest()) return;
           console.error("刷新回复失败", err);
           eventBus.emit(CMD.SHOW_MSG, {
             type: "error",
@@ -12424,6 +12699,10 @@
         if (aName.length) {
           post.member.username = aName[0].innerText;
         }
+        let authorMeta = wrapper.find(".header small.gray");
+        if (authorMeta.length) {
+          post.badges = parseUserBadges(authorMeta[0]);
+        }
         let spanEl = wrapper.find(".header small.gray span");
         if (spanEl.length) {
           post.createDateAgo = spanEl[0].innerText;
@@ -12523,6 +12802,7 @@
       //获取主题所有回复
       async getPostAllReplies(post, body, htmlText, pageNo = 1) {
         var _a, _b;
+        cancelPendingReplyFetches();
         if (body.find("#no-comments-yet").length) {
           return post;
         }
@@ -12600,6 +12880,8 @@
                 finish([]);
                 return;
               }
+              const controller = new AbortController();
+              activeReplyPageController = controller;
               let url2 = location.origin + "/t/" + post.id;
               runWithConcurrency(
                 selection.fetchPages,
@@ -12608,8 +12890,20 @@
                   this.fetchPostOtherPageReplies(
                     url2 + "?p=" + currentPageNo,
                     currentPageNo,
+                    controller.signal,
                   ),
+                controller.signal,
               ).then((results) => {
+                if (controller.signal.aborted) {
+                  if (activeReplyPageController === controller) {
+                    activeReplyPageController = null;
+                  }
+                  resolve(post);
+                  return;
+                }
+                if (activeReplyPageController === controller) {
+                  activeReplyPageController = null;
+                }
                 const fulfilled = results
                   .filter(
                     (result) =>
@@ -12634,33 +12928,44 @@
         }
       },
       //请求主题其他页的回复
-      fetchPostOtherPageReplies(href, pageNo) {
-        return new Promise((resolve) => {
-          let fetchUrl =
-            href + (href.includes("?") ? "&" : "?") + "_t=" + Date.now();
-          $.get(fetchUrl)
-            .then((res) => {
-              let s = res ? res.match(/<body[^>]*>([\s\S]+?)<\/body>/i) : null;
-              let $body = $(s ? s[0] : res || "");
-              let boxs = $body.find("#Main .box");
-              let box = findReplyBox(boxs);
-              let cells = box ? box.querySelectorAll(".cell") : [];
-              cells = Array.from(cells);
-              resolve({
-                i: pageNo,
-                replyList: this.parsePageReplies(
-                  cells.slice(2, cells.length - 1),
-                ),
-              });
-            })
-            .catch((r2) => {
-              if (r2 && r2.status === 403) {
-                functions.cbChecker({ type: "restorePost", value: null });
-              }
-              // 标记失败，调用方据此决定是否写入缓存
-              resolve({ i: pageNo, replyList: [], failed: true });
-            });
-        });
+      async fetchPostOtherPageReplies(href, pageNo, signal) {
+        let fetchUrl =
+          href + (href.includes("?") ? "&" : "?") + "_t=" + Date.now();
+        try {
+          let res = await fetch(fetchUrl, {
+            credentials: "same-origin",
+            headers: { "X-Requested-With": "XMLHttpRequest" },
+            signal,
+          });
+          if (res.status === 403) {
+            functions.cbChecker({ type: "restorePost", value: null });
+          }
+          if (!res.ok) {
+            return { i: pageNo, replyList: [], failed: true };
+          }
+          let bodyHtml = await res.text();
+          let s = bodyHtml
+            ? bodyHtml.match(/<body[^>]*>([\s\S]+?)<\/body>/i)
+            : null;
+          let $body = $(s ? s[0] : bodyHtml || "");
+          let boxs = $body.find("#Main .box");
+          let box = findReplyBox(boxs);
+          let cells = box ? box.querySelectorAll(".cell") : [];
+          cells = Array.from(cells);
+          return {
+            i: pageNo,
+            replyList: this.parsePageReplies(
+              cells.slice(2, cells.length - 1),
+            ),
+          };
+        } catch (error) {
+          return {
+            i: pageNo,
+            replyList: [],
+            failed: true,
+            aborted: Boolean(error && error.name === "AbortError"),
+          };
+        }
       },
       //解析页面的回复
       parsePageReplies(nodes) {
@@ -12674,6 +12979,7 @@
             isThanked: false,
             isOp: false,
             isDup: false,
+            badges: [],
             id: node.id.replace("r_", ""),
           };
           let reply_content = node.querySelector(".reply_content");
@@ -12704,6 +13010,11 @@
           item.date = ago ? ago.textContent : "";
           let userNode = node.querySelector("strong a");
           item.username = userNode ? userNode.textContent : "";
+          let badgeRoot =
+            node.querySelector(".flex-one-row.gap10") ||
+            (userNode && userNode.closest(".flex-one-row")) ||
+            node;
+          item.badges = parseUserBadges(badgeRoot);
           let avatar = node.querySelector("td img");
           item.avatar = avatar ? avatar.src : "";
           let no = node.querySelector(".no");
@@ -12796,7 +13107,7 @@
             window.postList.push(item);
           }
         });
-        localStorage.setItem("v2pro_conflict", "");
+        setLocalStorage("v2pro_conflict", "");
         if (window.pageType === PageType.Home) {
           const a = () => {
             let d2;
@@ -12807,14 +13118,14 @@
             }
             if (d2 !== 0) {
               window.stopMe = true;
-              localStorage.setItem("v2pro_conflict", "1");
+              setLocalStorage("v2pro_conflict", "1");
               functions.cbChecker({
                 type: "warningNotice",
                 value: "检测到与其它扩展(如V2EX Polish)冲突，脚本已暂停接管",
               });
               functions.cbChecker({ type: "syncData" });
             } else {
-              localStorage.setItem("v2pro_conflict", "");
+              setLocalStorage("v2pro_conflict", "");
             }
           };
           a();
@@ -12835,29 +13146,63 @@
             functions.cbChecker({ type: "syncList" });
           }
           let itemDom = box.querySelector(`.id_${res.id}`);
+          if (!itemDom) return;
           itemDom.classList.add("preview");
           if (res.content_rendered) {
             functions.appendPostContent(res, itemDom);
           }
         };
         if (window.config.viewType === "card" && !window.stopMe) {
-          let cacheDataStr = localStorage.getItem("cacheData");
+          let cacheDataStr = getLocalStorage(CARD_CACHE_KEY);
           let cacheData = [];
           if (cacheDataStr) {
             try {
-              cacheData = JSON.parse(cacheDataStr);
+              let parsed = JSON.parse(cacheDataStr);
               let now = Date.now();
-              cacheData = cacheData.filter((v) => {
-                return v.created > now / 1e3 - 60 * 60 * 24 * 3;
-              });
-            } catch (e2) {
+              if (Array.isArray(parsed)) {
+                cacheData = parsed.filter((v) => {
+                  return (
+                    v &&
+                    typeof v === "object" &&
+                    v.created > now / 1e3 - 60 * 60 * 24 * 3
+                  );
+                });
+              }
+            } catch {
               cacheData = [];
             }
           }
+          if (cacheData.length > CARD_CACHE_MAX_ENTRIES) {
+            cacheData = cacheData.slice(-CARD_CACHE_MAX_ENTRIES);
+          }
+          let cacheMap = new Map(
+            cacheData.map((item) => [String(item.id), item]),
+          );
+          let cacheWriteTimer = 0;
+          const scheduleCardCacheWrite = () => {
+            clearTimeout(cacheWriteTimer);
+            cacheWriteTimer = setTimeout(() => {
+              if (cacheData.length > CARD_CACHE_MAX_ENTRIES) {
+                cacheData.splice(
+                  0,
+                  cacheData.length - CARD_CACHE_MAX_ENTRIES,
+                );
+              }
+              let snapshot = cacheData.slice();
+              let raw = JSON.stringify(snapshot);
+              while (snapshot.length > 1 && raw.length > CARD_CACHE_MAX_BYTES) {
+                snapshot = snapshot.slice(Math.ceil(snapshot.length / 4));
+                raw = JSON.stringify(snapshot);
+              }
+              if (snapshot.length && raw.length <= CARD_CACHE_MAX_BYTES) {
+                setLocalStorage(CARD_CACHE_KEY, raw);
+              }
+            }, CARD_CACHE_WRITE_DELAY);
+          };
           let fetchIndex = 0;
           for (let i = 0; i < window.postList.length; i++) {
             let item = window.postList[i];
-            let rItem = cacheData.find((w) => w.id == item.id);
+            let rItem = cacheMap.get(String(item.id));
             if (rItem) {
               rItem.href = item.href;
               setF(rItem);
@@ -12865,18 +13210,19 @@
               fetchIndex++;
               setTimeout(
                 () => {
-                  $.get(item.url).then((v) => {
-                    if (v && v.length) {
-                      let res = getDefaultPost(v[0]);
-                      res.href = item.href;
-                      cacheData.push(res);
-                      localStorage.setItem(
-                        "cacheData",
-                        JSON.stringify(cacheData),
-                      );
-                      setF(res);
-                    }
-                  });
+                  $.get(item.url).then(
+                    (v) => {
+                      if (v && v.length) {
+                        let res = getDefaultPost(v[0]);
+                        res.href = item.href;
+                        cacheData.push(res);
+                        cacheMap.set(String(res.id), res);
+                        scheduleCardCacheWrite();
+                        setF(res);
+                      }
+                    },
+                    () => {},
+                  );
                 },
                 fetchIndex < 4 ? 0 : (fetchIndex - 4) * 1e3,
               );
@@ -13507,7 +13853,7 @@
       }
 
       /* 身份角标现代精致胶囊化（消除 transform: scale 带来的字体模糊） */
-      .owner, .mod {
+      .owner:not(.badge), .mod:not(.badge) {
         display: inline-block !important;
         border-radius: 5px !important;
         padding: 2px 7px !important;
@@ -13517,16 +13863,183 @@
         transform: none !important;
         line-height: 1.25 !important;
       }
-      .owner {
+      .owner:not(.badge) {
         background-color: var(--v2-primary-light) !important;
         color: var(--v2-primary) !important;
         border: 1px solid var(--v2-primary-border) !important;
       }
-      .mod {
+      .mod:not(.badge) {
         background: linear-gradient(135deg, #4f46e5, #3b82f6) !important;
         color: #ffffff !important;
         border: 1px solid transparent !important;
         box-shadow: 0 2px 6px rgba(79, 70, 229, 0.3) !important;
+      }
+
+      /* 用户徽章：贴近 V2EX 原生 MOD / OP / PRO 分级徽章，使用独立前缀避免与旧徽章样式冲突 */
+      .v2p-badges {
+        display: inline-flex;
+        align-items: stretch;
+        vertical-align: 0.14em;
+        line-height: 1;
+        margin-right: 0.6rem;
+        cursor: default;
+        white-space: nowrap;
+      }
+      .v2p-badge {
+        --v2p-badge-border: #1484cd;
+        box-sizing: border-box;
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: auto;
+        height: 13px;
+        padding: 0 3.5px;
+        border-top: 1px solid var(--v2p-badge-border);
+        border-bottom: 1px solid var(--v2p-badge-border);
+        border-left: 0;
+        border-right: 0;
+        border-radius: 0;
+        color: #1484cd;
+        background: transparent;
+        font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+        font-size: 9px;
+        font-weight: 650;
+        line-height: 1;
+        letter-spacing: 0.035em;
+        text-align: center;
+        text-transform: none;
+        user-select: none;
+        white-space: nowrap;
+      }
+      .v2p-badge:first-child {
+        border-left: 1px solid var(--v2p-badge-border);
+        border-top-left-radius: 3px;
+        border-bottom-left-radius: 3px;
+      }
+      .v2p-badge:last-child {
+        border-right: 1px solid var(--v2p-badge-border);
+        border-top-right-radius: 3px;
+        border-bottom-right-radius: 3px;
+      }
+      .v2p-badge svg {
+        display: block;
+        flex-shrink: 0;
+      }
+      .v2p-badge-mod {
+        padding: 0 3px;
+        border-color: #1484cd;
+        background: #1484cd;
+        color: #ffffff;
+        font-weight: 500;
+        letter-spacing: 0.02em;
+      }
+      .v2p-badge-op {
+        padding: 0 3px;
+        border-color: #1484cd;
+        background: transparent;
+        color: #1484cd;
+        font-weight: 500;
+        letter-spacing: 0.02em;
+      }
+      .v2p-badge-unknown {
+        padding: 0 3px;
+        font-weight: 500;
+        letter-spacing: 0.02em;
+      }
+      .v2p-badge-pro,
+      .v2p-badge-cap {
+        --v2p-badge-border: #323a45;
+        color: #ffffff;
+        background: #323a45;
+        overflow: hidden;
+      }
+      .v2p-badge-pro:not(:first-child),
+      .v2p-badge-cap {
+        border-left: 0;
+        border-top-left-radius: 0;
+        border-bottom-left-radius: 0;
+      }
+      .v2p-badge-cap {
+        min-width: 14px;
+        padding: 0 2.5px;
+      }
+      .v2p-badge-pro.v2p-badge-tier-2 {
+        --v2p-badge-border: #b36232;
+        color: #f6decb;
+        background: linear-gradient(#291c15, #1a110c);
+      }
+      .v2p-badge-cap.v2p-badge-tier-2 {
+        --v2p-badge-border: #b36232;
+        color: #f6decb;
+        background: linear-gradient(#3b2214, #24130a);
+        box-shadow: inset 1px 0 0 rgba(246, 200, 164, 0.24);
+      }
+      .v2p-badge-pro.v2p-badge-tier-3 {
+        --v2p-badge-border: #8796a8;
+        color: #edf2f7;
+        background: linear-gradient(#29313b, #1a2028);
+      }
+      .v2p-badge-cap.v2p-badge-tier-3 {
+        --v2p-badge-border: #8796a8;
+        color: #edf2f7;
+        background: linear-gradient(#323c49, #1d242d);
+        box-shadow: inset 1px 0 0 rgba(226, 232, 240, 0.28);
+      }
+      .v2p-badge-pro.v2p-badge-tier-4 {
+        --v2p-badge-border: #cf9218;
+        color: #fde68a;
+        background: linear-gradient(135deg, #291e0d, #160f06);
+        font-weight: 700;
+      }
+      .v2p-badge-cap.v2p-badge-tier-4 {
+        --v2p-badge-border: #cf9218;
+        color: #fde68a;
+        background: linear-gradient(135deg, #2d1a07, #45290b 60%, #211206);
+        box-shadow: inset 1px 0 0 rgba(253, 224, 71, 0.28);
+      }
+      .v2p-badge-pro.v2p-badge-tier-5 {
+        --v2p-badge-border: #c76b83;
+        color: #fce0e9;
+        background: linear-gradient(135deg, #2a171e, #170c10);
+        font-weight: 700;
+      }
+      .v2p-badge-cap.v2p-badge-tier-5 {
+        --v2p-badge-border: #c76b83;
+        color: #fce0e9;
+        background: linear-gradient(135deg, #381422, #200a14);
+        box-shadow: inset 1px 0 0 rgba(251, 207, 232, 0.26);
+        min-width: 16px;
+      }
+      .v2p-badge-pro.v2p-badge-tier-6 {
+        --v2p-badge-border: #4b5fd6;
+        color: #eaefff;
+        background: linear-gradient(#191d3b, #101329);
+      }
+      .v2p-badge-cap.v2p-badge-tier-6 {
+        --v2p-badge-border: #4b5fd6;
+        color: #eaefff;
+        background: linear-gradient(135deg, #0c1642, #1d2666 60%, #131845);
+        box-shadow: inset 1px 0 0 rgba(165, 180, 252, 0.28);
+        min-width: 16px;
+      }
+      .v2p-badge-pro.v2p-badge-tier-7 {
+        --v2p-badge-border: #94a3b8;
+        color: #f8fafc;
+        background: linear-gradient(135deg, #131822, #090d14);
+        font-weight: 700;
+        letter-spacing: 0.045em;
+      }
+      .v2p-badge-cap.v2p-badge-tier-7 {
+        --v2p-badge-border: #cbd5e1;
+        color: #f8fafc;
+        background: linear-gradient(135deg, #0b1220, #161d2e 58%, #090e18);
+        box-shadow: inset 1px 0 0 rgba(248, 250, 252, 0.3);
+        min-width: 18px;
+      }
+      .post-detail .header small.gray .v2p-badges {
+        margin: 0 0.35rem 0 0.25rem;
+        vertical-align: 0.05em;
       }
 
       /* 用户名精修 */
@@ -13891,6 +14404,73 @@
       }
       .base-button.primary:active:not(.disabled) {
         transform: translateY(0);
+      }
+
+      /* 弹窗回复框：紧凑尺寸，贴近 V2EX 原版回复区观感 */
+      .post-detail .v2p-reply-box {
+        border-radius: 10px !important;
+      }
+      .post-detail .v2p-reply-box > .my-cell.flex {
+        padding: 1rem !important;
+        line-height: 1.5 !important;
+      }
+      .post-detail .v2p-reply-box .post-editor-wrapper.reply-post {
+        border-radius: 3px !important;
+      }
+      .post-detail .v2p-reply-box .post-editor-wrapper.reply-post .post-editor {
+        display: block !important;
+        min-height: 11.2rem !important;
+        padding: 0.6rem 1rem !important;
+        font-size: 1.4rem !important;
+        line-height: 1.5 !important;
+        border-radius: 3px !important;
+        background: var(--v2p-color-bg-input, var(--color-second-bg)) !important;
+        border: 1px solid var(--v2p-color-input-border, var(--color-line)) !important;
+      }
+      .post-detail .v2p-reply-box .post-editor-wrapper.reply-post.isFocus .post-editor,
+      .post-detail .v2p-reply-box .post-editor-wrapper.reply-post .post-editor:focus {
+        border-color: var(--v2-primary) !important;
+        box-shadow: 0 0 0 3px var(--v2-primary-glow) !important;
+      }
+      .post-detail .v2p-reply-box .post-editor-wrapper.reply-post .get-cursor {
+        min-height: 11.2rem !important;
+        padding: 0.6rem 1rem !important;
+        font-size: 1.4rem !important;
+        line-height: 1.5 !important;
+        border-radius: 3px !important;
+      }
+      .post-detail .v2p-reply-box .post-editor-wrapper.reply-post .toolbar {
+        padding: 0.4rem 0.6rem !important;
+      }
+      .post-detail .v2p-reply-box .post-editor-wrapper.reply-post .toolbar .left {
+        font-size: 2.2rem !important;
+        gap: 0.6rem !important;
+      }
+      .post-detail .v2p-reply-box .post-editor-wrapper.reply-post .toolbar .left .upload,
+      .post-detail .v2p-reply-box .post-editor-wrapper.reply-post .toolbar .left .upload input {
+        width: 2.2rem !important;
+        height: 2.2rem !important;
+      }
+      .post-detail .v2p-reply-box .post-editor-wrapper.reply-post .toolbar .right .base-button {
+        height: 3rem !important;
+        padding: 0 1.4rem !important;
+        border-radius: 3px !important;
+        background: var(--v2p-color-button-background, var(--color-second-bg)) !important;
+        background-image: none !important;
+        color: var(--v2p-color-foreground, var(--color-font-pure)) !important;
+        border: 1px solid var(--v2p-color-border, var(--color-line)) !important;
+        box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08) !important;
+        font-weight: 700 !important;
+      }
+      .post-detail .v2p-reply-box .post-editor-wrapper.reply-post .toolbar .right .base-button > span {
+        color: var(--v2p-color-foreground, var(--color-font-pure)) !important;
+        font-size: 1.4rem !important;
+      }
+      .post-detail .v2p-reply-box .post-editor-wrapper.reply-post .toolbar .right .base-button:hover:not(.disabled) {
+        background: var(--v2p-color-button-background-hover, var(--color-third-bg)) !important;
+        box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08) !important;
+        transform: none !important;
+        opacity: 1 !important;
       }
 
       /* 现代 Switch 开关 */
@@ -14379,7 +14959,7 @@
       // 1. 本地记录今天已签过到：确认一次再决定是否跳过。
       //    旧版本在未登录/异常页上会误写这个标记，导致本端永远跳过、每天“签到不成功”。
       //    只有 daily 页确实显示已签（或请求失败需保守跳过）才维持；否则清掉标记继续签到。
-      if (localStorage.getItem("menu_clockInTime") === timeNow) {
+      if (getLocalStorage("menu_clockInTime") === timeNow) {
         let probe = await signinFetch(location.origin + "/mission/daily");
         if (!probe.ok) {
           return;
@@ -14389,7 +14969,7 @@
         if (!hasRedeemEntry(probeHtml) && isDailyRewardPage(probeHtml)) {
           return;
         }
-        localStorage.removeItem("menu_clockInTime");
+        removeLocalStorage("menu_clockInTime");
       }
 
       // 2. 如果在首页且有特别奖励入口就直接点掉
@@ -14397,7 +14977,7 @@
         let gift = document.getElementById("gift_v2excellent");
         if (gift) {
           gift.click();
-          localStorage.setItem("menu_clockInTime", timeNow);
+          setLocalStorage("menu_clockInTime", timeNow);
           setTimeout(() => {
             eventBus.emit(CMD.SHOW_MSG, {
               type: "success",
@@ -14454,7 +15034,7 @@
       let dailyEntry = hasRedeemEntry(dailyHtml);
       let dailyPage = isDailyRewardPage(dailyHtml);
       if (!dailyEntry && dailyPage) {
-        localStorage.setItem("menu_clockInTime", timeNow);
+        setLocalStorage("menu_clockInTime", timeNow);
         console.info("[V2EX Pro] 检测到今日已完成签到，静默跳过。");
         return;
       }
@@ -14508,7 +15088,7 @@
       let resultHtml = redeemRes.text + "\n" + verifyRes.text;
 
       if (verifyClaimed) {
-        localStorage.setItem("menu_clockInTime", timeNow);
+        setLocalStorage("menu_clockInTime", timeNow);
         let daysMatch = resultHtml.match(/已连续登录\s*(\d+?)\s*天/);
         let daysText = daysMatch ? `已连续登录 ${daysMatch[1]} 天` : "";
         let successMsg = daysText
@@ -14592,7 +15172,7 @@
       }
       if (raw == null) {
         try {
-          raw = localStorage.getItem(LOCAL_TAGS_KEY);
+          raw = getLocalStorage(LOCAL_TAGS_KEY);
         } catch (e2) {
           raw = null;
         }
@@ -14620,7 +15200,7 @@
         // GM 存储不可用时退回 localStorage
       }
       try {
-        localStorage.setItem(LOCAL_TAGS_KEY, raw);
+        setLocalStorage(LOCAL_TAGS_KEY, raw);
       } catch (e2) {
         // 隐私模式下 localStorage 可能不可用，忽略即可
       }
@@ -14965,7 +15545,7 @@
       let savedOrder = null;
       try {
         savedOrder = JSON.parse(
-          localStorage.getItem(SIDEBAR_ORDER_KEY) || "null",
+          getLocalStorage(SIDEBAR_ORDER_KEY) || "null",
         );
       } catch (e2) {
         savedOrder = null;
@@ -15020,7 +15600,7 @@
       }
       function saveOrder() {
         try {
-          localStorage.setItem(SIDEBAR_ORDER_KEY, JSON.stringify(order));
+          setLocalStorage(SIDEBAR_ORDER_KEY, JSON.stringify(order));
         } catch (e2) {
           // ignore
         }
@@ -15120,7 +15700,7 @@
             $headerContainer.css("border-bottom", "");
           }
           try {
-            localStorage.setItem(def.storage, isCollapsed ? "1" : "0");
+            setLocalStorage(def.storage, isCollapsed ? "1" : "0");
           } catch (e2) {
             // ignore
           }
@@ -15133,7 +15713,7 @@
 
         let saved = false;
         try {
-          saved = localStorage.getItem(def.storage) === "1";
+          saved = getLocalStorage(def.storage) === "1";
         } catch (e2) {
           saved = false;
         }
@@ -15225,7 +15805,7 @@
 
     function readNavConfig() {
       try {
-        const raw = localStorage.getItem(NAV_CONFIG_KEY);
+        const raw = getLocalStorage(NAV_CONFIG_KEY);
         if (!raw) return null;
         const parsed = JSON.parse(raw);
         if (!Array.isArray(parsed)) return null;
@@ -15248,7 +15828,7 @@
 
     function writeNavConfig(config) {
       try {
-        localStorage.setItem(NAV_CONFIG_KEY, JSON.stringify(config));
+        setLocalStorage(NAV_CONFIG_KEY, JSON.stringify(config));
       } catch (e2) {
         // localStorage 不可用时忽略，配置仅在本次会话生效
       }
@@ -15378,7 +15958,7 @@
         if (!target && !tabParam) {
           let last = "";
           try {
-            last = localStorage.getItem(NAV_LAST_TAB_KEY) || "";
+            last = getLocalStorage(NAV_LAST_TAB_KEY) || "";
           } catch (e2) {
             last = "";
           }
@@ -15398,12 +15978,12 @@
       }
       try {
         if (tabParam) {
-          localStorage.setItem(NAV_LAST_TAB_KEY, tabParam);
+          setLocalStorage(NAV_LAST_TAB_KEY, tabParam);
         } else if (active) {
           const value = toNavValue(active);
-          if (value.tab) localStorage.setItem(NAV_LAST_TAB_KEY, value.tab);
+          if (value.tab) setLocalStorage(NAV_LAST_TAB_KEY, value.tab);
           else if (value.path && value.path !== "/") {
-            localStorage.setItem(NAV_LAST_TAB_KEY, value.path);
+            setLocalStorage(NAV_LAST_TAB_KEY, value.path);
           }
         }
       } catch (e2) {
@@ -15717,7 +16297,7 @@
         try {
           const url2 = new URL(link.getAttribute("href"), location.origin);
           const tab = url2.searchParams.get("tab");
-          localStorage.setItem(NAV_LAST_TAB_KEY, tab || url2.pathname);
+          setLocalStorage(NAV_LAST_TAB_KEY, tab || url2.pathname);
         } catch (e3) {
           // 忽略
         }
@@ -16342,7 +16922,20 @@
       window.addEventListener("resize", hideBase64Menu);
       document.addEventListener("scroll", hideBase64Menu, true);
 
-      const observer = new MutationObserver(scheduleReplyEnhancements);
+      const replyEnhanceSelector =
+        ".post-detail, .comment, a.username, .post-detail-top-actions, .post-detail-floating-dock";
+      const observer = new MutationObserver((mutations) => {
+        const relevant = mutations.some((mutation) =>
+          Array.from(mutation.addedNodes || []).some((node) => {
+            if (!node || node.nodeType !== 1) return false;
+            return (
+              node.matches(replyEnhanceSelector) ||
+              Boolean(node.querySelector(replyEnhanceSelector))
+            );
+          }),
+        );
+        if (relevant) scheduleReplyEnhancements();
+      });
       observer.observe(document.body, {
         childList: true,
         subtree: true,
@@ -17219,7 +17812,7 @@
           window.parse.parsePagePostList(list, box);
           break;
         case PageType.Post:
-          let d2 = localStorage.getItem("v2pro_conflict");
+          let d2 = getLocalStorage("v2pro_conflict");
           if (d2) {
             window.stopMe = true;
             functions.cbChecker({ type: "syncData" });
