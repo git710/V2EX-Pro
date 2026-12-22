@@ -345,13 +345,24 @@
   }
 
   function renderUserBadges(badges, key = "v2p-user-badges") {
+    // 本函数在编译后的模板里被直接调用，返回值会像 v-if 一样进入当前 block 的动态子节点列表。
+    // 空 → 注释块；有徽章 → div 块。两个分支必须同样按「块」创建，否则动态子节点数量会随
+    // 「有没有徽章」变化，Vue 的 block diff 就会整体错位（曾导致带徽章作者的帖子弹窗只剩蒙层）。
     if (!Array.isArray(badges) || !badges.length) {
       return vue.createCommentVNode("", true);
     }
-    return vue.createElementVNode(
+    // key 带上徽章内容摘要：同一组件切换帖子/评论时徽章不同就整块替换，避免残留旧徽章
+    let badgeSignature = badges
+      .map(
+        (badge) =>
+          `${badge.kind || ""},${badge.tier || ""},${badge.text || ""},${badge.title || ""},${badge.rects ? badge.rects.length : 0}`,
+      )
+      .join(";");
+    vue.openBlock();
+    return vue.createElementBlock(
       "div",
       {
-        key,
+        key: `${key}:${badgeSignature}`,
         class: "v2p-badges",
         "aria-label": "用户徽章",
       },
@@ -7990,7 +8001,7 @@
   const _sfc_main$8 = {
     name: "Toolbar",
     components: { Icon, BaseLoading },
-    inject: ["isLogin", "post", "pageType"],
+    inject: ["isLogin", "post", "pageType", "config"],
     data() {
       return {
         timer: null,
@@ -8099,7 +8110,7 @@
         if (!this.checkIsLogin()) return;
         if (this.loading) return;
         let isFavorite = this.post.isFavorite;
-        if (!isFavorite && config.collectBrowserNotice) {
+        if (!isFavorite && this.config.collectBrowserNotice) {
           eventBus.emit(CMD.SHOW_MSG, {
             type: "success",
             text: "别忘记按Command/Cmd/CTRL + D添加到书签哦",
@@ -12661,6 +12672,24 @@
     ) && !document.querySelector("#Rightbar");
   let $section = document.createElement("section");
   $section.id = "app";
+  // 隐私模式样式开关：App 组件选项里的 watch(config.privacyMode) 与 run() 内部都会调用，
+  // 因此定义在组件选项和 run() 共用的 IIFE 顶层作用域（只依赖 document，没有闭包依赖）。
+  function applyPrivacyMode(enable) {
+    if (enable) {
+      document.documentElement.classList.add("v2p-privacy-mode");
+      const userCard =
+        document.querySelector("#Rightbar .box .avatar")?.closest(".box") ||
+        document.querySelector("#Rightbar > .box");
+      if (userCard) {
+        userCard.classList.add("v2p-privacy-target");
+      }
+    } else {
+      document.documentElement.classList.remove("v2p-privacy-mode");
+      document.querySelectorAll(".v2p-privacy-target").forEach((el) => {
+        el.classList.remove("v2p-privacy-target");
+      });
+    }
+  }
   function run() {
     window.user = DefaultUser;
     window.targetUserName = "";
@@ -17241,23 +17270,6 @@
       );
       window.addEventListener("scroll", hideMemberCard, true);
       window.addEventListener("resize", hideMemberCard);
-    }
-
-    function applyPrivacyMode(enable) {
-      if (enable) {
-        document.documentElement.classList.add("v2p-privacy-mode");
-        const userCard =
-          document.querySelector("#Rightbar .box .avatar")?.closest(".box") ||
-          document.querySelector("#Rightbar > .box");
-        if (userCard) {
-          userCard.classList.add("v2p-privacy-target");
-        }
-      } else {
-        document.documentElement.classList.remove("v2p-privacy-mode");
-        document.querySelectorAll(".v2p-privacy-target").forEach((el) => {
-          el.classList.remove("v2p-privacy-target");
-        });
-      }
     }
 
     function initImageViewerEnhancement() {
