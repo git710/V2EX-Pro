@@ -11648,6 +11648,14 @@
         let that = this;
         if (e2.currentTarget.getAttribute("script")) return;
         if (that.stopMe) return true;
+        // 独立帖子页（/t/ 新标签页）已交还站方：分页器、楼层锚点、其它主题等 /t/ 链接
+        // 一律交给浏览器原生跳转，否则会被 clickPost 拦成“页内打开主题详情”（翻页失效/拼贴）
+        if (
+          this.pageType === PageType.Post &&
+          /^\/t\/\d+/.test(e2.currentTarget.pathname || "")
+        ) {
+          return;
+        }
         let currentHref = e2.currentTarget.href;
         if (functions.isExternalLink(currentHref)) {
           if (that.config.openExternalLinkInNewTab ?? true) {
@@ -13581,6 +13589,13 @@
         height: unset !important;
         width: unset !important;
         background-color: var(--color-main-bg) !important;
+        /* 去掉站方节点自定义背景（如 //static.v2ex.com/bgs/pixels.png 平铺图），只保留站方默认的顶部阴影 */
+        background-image: url("/static/img/shadow_light.png") !important;
+        background-repeat: repeat-x !important;
+        background-position: 0 0 !important;
+      }
+      #Wrapper.Night {
+        background-image: url("/static/img/shadow.png") !important;
       }
       #Wrapper > .content {
         height: unset !important;
@@ -14530,27 +14545,110 @@
         font-weight: 600 !important;
       }
 
-      /* ---------- 8. 现代化细巧滚动条与粘性底栏 ---------- */
+      /* ---------- 8. 现代化滚动条（宽热区 + 细视觉）与粘性底栏 ---------- */
       ::-webkit-scrollbar {
-        width: 6px;
-        height: 6px;
+        width: 14px;
+        height: 14px;
       }
       ::-webkit-scrollbar-track {
         background: transparent;
       }
+      ::-webkit-scrollbar-corner {
+        background: transparent;
+      }
       ::-webkit-scrollbar-thumb {
-        background: rgba(140, 140, 140, 0.28);
+        background-color: rgba(140, 140, 140, 0.32);
         border-radius: 999px;
+        border: 3px solid transparent;
+        background-clip: padding-box;
+        min-height: 3.2rem;
         transition: background-color 0.2s ease;
       }
       ::-webkit-scrollbar-thumb:hover {
-        background: rgba(100, 100, 100, 0.5);
+        background-color: rgba(100, 100, 100, 0.55);
       }
       html.dark ::-webkit-scrollbar-thumb, .Night ::-webkit-scrollbar-thumb {
-        background: rgba(255, 255, 255, 0.2);
+        background-color: rgba(255, 255, 255, 0.22);
       }
       html.dark ::-webkit-scrollbar-thumb:hover, .Night ::-webkit-scrollbar-thumb:hover {
-        background: rgba(255, 255, 255, 0.38);
+        background-color: rgba(255, 255, 255, 0.4);
+      }
+      /* 水色主题：滚动条跟随主题色；晨光/浅色/深色保持默认灰 */
+      html.v2p-theme-aqua::-webkit-scrollbar-thumb,
+      html.v2p-theme-aqua ::-webkit-scrollbar-thumb {
+        background-color: var(--v2p-color-accent-500);
+      }
+      html.v2p-theme-aqua::-webkit-scrollbar-thumb:hover,
+      html.v2p-theme-aqua ::-webkit-scrollbar-thumb:hover {
+        background-color: var(--v2p-color-accent-600);
+      }
+
+      /* 回到顶部浮动按钮（右下角固定，滚过一段距离才出现；点击走原生平滑滚动） */
+      #v2p-back-to-top {
+        position: fixed;
+        right: 2.4rem;
+        bottom: 2.8rem;
+        z-index: 990;
+        width: 4.4rem;
+        height: 4.4rem;
+        padding: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 50%;
+        border: 1px solid var(--color-line);
+        background: var(--color-second-bg);
+        color: var(--v2p-color-main-500);
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+        cursor: pointer;
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transform: translateY(8px) scale(0.96);
+        transition-property: opacity, transform, visibility, color, background-color, border-color, box-shadow;
+        transition-duration: 0.18s;
+        transition-timing-function: ease;
+      }
+      #v2p-back-to-top.show {
+        opacity: 1;
+        visibility: visible;
+        pointer-events: auto;
+        transform: none;
+      }
+      #v2p-back-to-top::before {
+        content: "";
+        width: 0;
+        height: 0;
+        border-left: 0.7rem solid transparent;
+        border-right: 0.7rem solid transparent;
+        border-bottom: 0.9rem solid currentColor;
+        transition: transform 0.18s ease;
+      }
+      #v2p-back-to-top:hover {
+        color: var(--v2p-color-main-700);
+        background: var(--color-third-bg);
+        border-color: var(--v2p-primary-border);
+      }
+      #v2p-back-to-top:hover::before {
+        transform: translateY(-2px);
+      }
+      #v2p-back-to-top:focus-visible {
+        outline: none;
+        border-color: var(--v2p-primary);
+        box-shadow: 0 0 0 3px var(--v2p-primary-glow), 0 6px 18px rgba(0, 0, 0, 0.12);
+      }
+      /* 水色主题：三角形用主题色；晨光/浅色/深色保持中性灰 */
+      html.v2p-theme-aqua #v2p-back-to-top {
+        color: var(--v2p-color-accent-500);
+      }
+      html.v2p-theme-aqua #v2p-back-to-top:hover {
+        color: var(--v2p-color-accent-600);
+      }
+      /* 详情弹层打开时隐藏本按钮（浮层 dock 已有回到顶部），避免叠在弹层上 */
+      body:has(.post-detail:not([style*="display: none"])) #v2p-back-to-top {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
       }
 
       /* 粘性吸底栏 */
@@ -16973,6 +17071,48 @@
       applyPendingFloorJump();
     }
 
+    // ---------- 回到顶部浮动按钮 ----------
+    function initBackToTop() {
+      if (window.stopMe) return;
+      if (document.getElementById("v2p-back-to-top")) return;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.id = "v2p-back-to-top";
+      btn.title = "回到顶部";
+      btn.setAttribute("aria-label", "回到顶部");
+      document.body.appendChild(btn);
+
+      const SHOW_AT = 420;
+      let ticking = false;
+      const sync = () => {
+        ticking = false;
+        const y =
+          window.scrollY ||
+          window.pageYOffset ||
+          document.documentElement.scrollTop ||
+          0;
+        btn.classList.toggle("show", y > SHOW_AT);
+      };
+      const onScroll = () => {
+        if (ticking) return;
+        ticking = true;
+        requestAnimationFrame(sync);
+      };
+      window.addEventListener("scroll", onScroll, { passive: true });
+      window.addEventListener("pageshow", sync);
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) sync();
+      });
+      sync();
+
+      btn.addEventListener("click", () => {
+        const reduce =
+          window.matchMedia &&
+          window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        window.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
+      });
+    }
+
     // ---------- 成员悬浮卡（自 v2ex-H5 移植） ----------
     const MEMBER_CARD_ID = "v2p-member-card";
     const MEMBER_CACHE = new Map();
@@ -17934,6 +18074,7 @@
       initSidebarEnhancements();
       initTopTabsCustomize();
       initReplyEnhancements();
+      initBackToTop();
       initMemberHoverCards();
       initImageViewerEnhancement();
       applyPrivacyMode(Boolean(window.config?.privacyMode));
